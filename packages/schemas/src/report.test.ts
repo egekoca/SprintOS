@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AdvisoryReport, DISCLAIMER } from "./report.ts";
-import { CriteriaDocument, EvidenceBundle, EvidenceLink } from "./milestone.ts";
+import { CriteriaDocument, EvidenceBundle, EvidenceLink, MAX_REVIEW_CRITERIA } from "./milestone.ts";
 
 const valid = {
   schema_version: "1.0.0",
@@ -52,9 +52,33 @@ test("there is no approval or release recommendation to choose", () => {
   assert.throws(() => AdvisoryReport.parse({ ...valid, recommendation: "Release" }));
 });
 
-test("more than five criteria is rejected", () => {
-  const six = Array.from({ length: 6 }, (_, i) => ({ ...valid.criteria[0], id: `c${i}` }));
-  assert.throws(() => AdvisoryReport.parse({ ...valid, criteria: six }));
+test("an engagement's milestone still cannot exceed five criteria", () => {
+  const six = Array.from({ length: 6 }, (_, i) => ({ id: `c${i}`, text: "A checkable condition" }));
+
+  // The SOW's cap, and the thing that actually gates a payment: it is
+  // enforced where an engagement's criteria are written, not downstream on
+  // the report.
+  assert.throws(() =>
+    CriteriaDocument.parse({
+      schema_version: "1.0.0",
+      engagement_id: "0",
+      milestone_idx: 0,
+      title: "Six conditions",
+      criteria: six,
+    }),
+  );
+});
+
+test("a judging rubric larger than five is accepted, up to the Review API's own ceiling", () => {
+  // A hackathon's judges fix their rubric before any project is submitted and
+  // cannot trim it to suit an API. Capping a report at five would silently
+  // drop criteria they committed to — so the report carries as many as the
+  // Review API accepts, and one more than that is still refused.
+  const twelve = Array.from({ length: 12 }, (_, i) => ({ ...valid.criteria[0], id: `c${i}` }));
+  assert.doesNotThrow(() => AdvisoryReport.parse({ ...valid, criteria: twelve }));
+
+  const tooMany = Array.from({ length: MAX_REVIEW_CRITERIA + 1 }, (_, i) => ({ ...valid.criteria[0], id: `c${i}` }));
+  assert.throws(() => AdvisoryReport.parse({ ...valid, criteria: tooMany }));
 });
 
 test("evidence links must be https and credential-free", () => {

@@ -61,7 +61,10 @@ Content-Type: application/json
 }
 ```
 
-- `criteria`: 1–5 entries, each a short written check.
+- `criteria`: 1–40 entries, each a short written check. Higher than the
+  five an engagement's milestone allows, deliberately: a hackathon's judges
+  fix their rubric before any project is submitted and cannot trim it to
+  suit an API, so capping it would silently drop criteria they committed to.
 - `evidence_links`: 1–5 public `https://` URLs, each typed as one of
   `repo`, `commit`, `pull_request`, `test_result`, `docs`, `demo`.
 - `kind`: `"standard"` (default) or `"deep"` — standard reads each link's
@@ -73,12 +76,58 @@ Content-Type: application/json
   `docs/SECURITY.md`. Materially more expensive per call; size a key's rate
   limit with that in mind for a run over many submissions.
 - Rate limited per key at whatever ceiling was set when the key was
-  minted (20/hour by default), and only one request in flight per key at
-  a time.
+  minted (20/hour by default), and at most five requests in flight per key
+  at once. A sixth concurrent request gets `409` with a `retry-after`; the
+  limit is there to stop one key opening unlimited model calls, not to
+  serialise a batch, which is why it is five rather than one.
 
 Response is `{ "report": AdvisoryReport }` — the same schema documented in
 `packages/schemas/src/report.ts`, including `report_hash` so a stored copy
 can be checked for tampering later.
+
+## Reading the source for risk
+
+A `deep` review reads the repository's own files, so it can also report what
+a person about to clone and run a stranger's submission would want to know
+first. That comes back as `report.security`:
+
+```json
+"security": {
+  "source_reviewed": true,
+  "read_fully": false,
+  "findings": [
+    {
+      "kind": "leaked_secret",
+      "severity": "high",
+      "path": "backend/.env.local",
+      "detail": "A live API token is committed at line 3."
+    }
+  ]
+}
+```
+
+`kind` is one of `leaked_secret`, `destructive_command`, `install_hook`,
+`obfuscated_code`, `unexpected_network_call`, `dependency_risk`, `other`.
+Every finding names the file it was read in; a finding nobody can point at is
+a guess about somebody's code, and those are dropped rather than reported.
+
+Three things this is not, and all three matter:
+
+1. **Not a scan.** Nothing is executed, installed, built or sandboxed. The
+   source is read as text, the same way the criteria assessment reads it.
+   Somebody who needs an audit still needs an audit.
+2. **Not a verdict.** Findings never move `advisory_score` and never change a
+   criterion's verdict. Your rubric is yours; a security note sits beside the
+   score so nobody has to re-weight their rubric to see it.
+3. **Not a clean bill of health.** `"findings": []` means nothing was noticed
+   in what was read — a far weaker claim than safety. `read_fully` tells you
+   whether the whole tree even fit in the budget; when it is `false`, the
+   findings cover only the part that was read.
+
+The field is **absent entirely** on a `standard` review, and on a `deep`
+review whose repository could not be read. That is deliberate: a report that
+never opened a line of code must not be mistakable for one that opened it and
+found nothing.
 
 Each entry in `report.criteria` carries both a categorical `verdict` and a
 `score` from 0 to 100 for that criterion alone — unweighted by how important

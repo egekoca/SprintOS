@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EvidenceType, MAX_CRITERIA, MAX_EVIDENCE } from "./milestone.ts";
+import { EvidenceType, MAX_EVIDENCE, MAX_REVIEW_CRITERIA } from "./milestone.ts";
 
 /**
  * The advisory report.
@@ -70,6 +70,67 @@ export const EvidenceAssessment = z.object({
 });
 export type EvidenceAssessment = z.infer<typeof EvidenceAssessment>;
 
+/**
+ * What a security note is about.
+ *
+ * Deliberately a short, closed list of things that are checkable by reading
+ * code rather than by running it — the only thing this system ever does with a
+ * submission's source (see `packages/advisory/src/source.ts`). It is not a
+ * vulnerability scanner's taxonomy and must not be read as one.
+ */
+export const SecurityFindingKind = z.enum([
+  /** A credential, token or private key committed into the repository. */
+  "leaked_secret",
+  /** Code that deletes, overwrites or exfiltrates outside its own workspace. */
+  "destructive_command",
+  /** An install or build hook that runs on `npm install` rather than on use. */
+  "install_hook",
+  /** Minified, encoded or otherwise deliberately unreadable code in a source tree. */
+  "obfuscated_code",
+  /** A request to a host that has nothing to do with what the project claims to do. */
+  "unexpected_network_call",
+  /** A dependency that is typosquatted, unpinned to a fork, or pulled from outside a registry. */
+  "dependency_risk",
+  /** Something worth a human's attention that none of the above describes. */
+  "other",
+]);
+export type SecurityFindingKind = z.infer<typeof SecurityFindingKind>;
+
+export const SecurityFinding = z.object({
+  kind: SecurityFindingKind,
+  severity: z.enum(["high", "medium", "low"]),
+  /** The file it was read in, as the source tree spelled it. Absent when it is about the repository as a whole. */
+  path: z.string().max(300).optional(),
+  detail: z.string().min(1).max(600),
+});
+export type SecurityFinding = z.infer<typeof SecurityFinding>;
+
+/**
+ * Notes from reading a submission's source, for a human who has to decide
+ * whether to run it.
+ *
+ * Three things this is not, all three load-bearing:
+ *
+ * 1. **Not a scan.** Nothing was executed, installed, built or sandboxed —
+ *    the source was read as text, exactly as the criteria assessment reads
+ *    it. A reader who needs an actual audit still needs an actual audit.
+ * 2. **Not a verdict.** Findings never move `advisory_score` and never change
+ *    a criterion's verdict. A hackathon's rubric is the judges', and a
+ *    security note is not a scoring criterion they chose; it sits beside the
+ *    score so nobody has to re-weight their rubric to see it.
+ * 3. **Not a clean bill of health.** `findings: []` means nothing was noticed
+ *    in what was read, which is a far weaker claim than safety. `read_fully`
+ *    says whether the whole tree even fit in the budget.
+ */
+export const SecurityReview = z.object({
+  /** Always true: the field is absent entirely when no source was read. */
+  source_reviewed: z.literal(true),
+  /** False when a size budget cut the read short — findings cover only what was read. */
+  read_fully: z.boolean(),
+  findings: z.array(SecurityFinding).max(20),
+});
+export type SecurityReview = z.infer<typeof SecurityReview>;
+
 export const AdvisoryReport = z.object({
   schema_version: z.literal(REPORT_SCHEMA_VERSION),
   report_id: z.uuid(),
@@ -85,9 +146,18 @@ export const AdvisoryReport = z.object({
   advisory_score: z.number().int().min(0).max(100),
   recommendation: Recommendation,
 
-  criteria: z.array(CriterionAssessment).min(1).max(MAX_CRITERIA),
+  criteria: z.array(CriterionAssessment).min(1).max(MAX_REVIEW_CRITERIA),
   evidence: z.array(EvidenceAssessment).max(MAX_EVIDENCE),
   missing_information: z.array(z.string().max(300)).max(20),
+
+  /**
+   * Present only on a report whose source was actually read — a deep review.
+   * Optional, and omitted rather than emptied, so a report that never opened
+   * a line of code cannot be mistaken for one that opened it and found
+   * nothing. Reports generated before this field existed keep their published
+   * hashes unchanged.
+   */
+  security: SecurityReview.optional(),
 
   /** sha256 of the canonical report with this field removed. */
   report_hash: z.string().regex(/^sha256:[0-9a-f]{64}$/),

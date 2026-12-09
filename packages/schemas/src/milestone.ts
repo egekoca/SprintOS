@@ -13,6 +13,19 @@ export const MAX_CRITERIA = 5;
 export const MAX_EVIDENCE = 5;
 export const MAX_MILESTONES = 3;
 
+/**
+ * The public Review API's own criteria ceiling, far above the SOW's five.
+ *
+ * An engagement's milestone is a payment gate, and five checkable conditions
+ * is the SOW's deliberate limit on one. A rubric is not a payment gate: a
+ * hackathon's judges routinely fix a dozen or more criteria across a track
+ * before any project is submitted, and that rubric is frozen — a reviewer
+ * cannot trim it to five to suit an API. Capping their rubric would silently
+ * drop criteria the judges committed to, so the limit here exists only to
+ * bound one request's size, not to shape anybody's rubric.
+ */
+export const MAX_REVIEW_CRITERIA = 40;
+
 export const MilestoneStatus = z.enum([
   "Pending",
   "EvidenceSubmitted",
@@ -84,3 +97,13 @@ export const CriteriaDocument = z.object({
   criteria: z.array(AcceptanceCriterion).min(1).max(MAX_CRITERIA),
 });
 export type CriteriaDocument = z.infer<typeof CriteriaDocument>;
+
+/**
+ * The same document as read by the public Review API, which has no escrow
+ * behind it and so no reason to hold a caller's rubric to the SOW's five.
+ * Structurally identical, so `generateReport` takes either.
+ */
+export const ReviewCriteriaDocument = CriteriaDocument.extend({
+  criteria: z.array(AcceptanceCriterion).min(1).max(MAX_REVIEW_CRITERIA),
+});
+export type ReviewCriteriaDocument = z.infer<typeof ReviewCriteriaDocument>;
