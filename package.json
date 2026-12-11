@@ -39,6 +39,11 @@
       "ws@7": "7.5.14",
       "ws@8": "8.23.0",
       "zod@4": "4.6.7"
+    },
+    "auditConfig": {
+      "ignoreGhsas": [
+        "GHSA-mrhx-c7xc-m3w5"
+      ]
     }
   },
   "devDependencies": {

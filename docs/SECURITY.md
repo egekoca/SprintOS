@@ -65,9 +65,37 @@ defense. Before anyone exposes paid model generation publicly, a distributed
 deployment needs a shared rate limiter and wallet-backed reviewer
 authentication.
 
+## The one advisory CI is told to pass over
+
+`pnpm audit --prod --audit-level=high` runs on every CI job and the build is
+expected to be green. One advisory is excepted, in `pnpm.auditConfig.ignoreGhsas`:
+
+**GHSA-mrhx-c7xc-m3w5 — zod, patched in >= 4.6.6.**
+
+This project's own code is on zod 4.6.7 and is not affected. The finding is
+against zod 3.22.4 and 3.25.76, reached only through the wallet kit:
+
+```
+@jsr/creit-tech__stellar-wallets-kit > @reown/appkit > @reown/appkit-wallet > zod
+@jsr/creit-tech__stellar-wallets-kit > @reown/appkit > @reown/appkit-utils
+  > @base-org/account > @coinbase/cdp-sdk > zod
+```
+
+There is no fix to apply. The patched range is a different major, and an
+override forcing zod 4 onto a package written against zod 3 would break it
+rather than secure it — the overrides table pins `zod@4` for exactly that
+reason, leaving the 3.x tree alone. Closing this needs `@reown/appkit` and
+`@coinbase/cdp-sdk` to move, not us.
+
+The exception is written against the advisory id, not the package: a different
+zod advisory still fails the build. Check on every dependency bump of the
+wallet kit whether it can be removed — it is a note about somebody else's
+dependency tree, not a decision about ours, and it should not outlive them.
+
 ## Operational checklist
 
-- Keep `pnpm audit --prod --audit-level=high` and every CI job green.
+- Keep `pnpm audit --prod --audit-level=high` and every CI job green, and
+  re-test the one exception above whenever the wallet kit moves.
 - Deploy only optimized WASM built from the reviewed commit, and check the hash
   against the deployed contract (see [ARCHITECTURE.md](ARCHITECTURE.md)).
 - Verify the configured SAC and contract id after every deployment.
