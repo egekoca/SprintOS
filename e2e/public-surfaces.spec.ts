@@ -53,9 +53,21 @@ test.describe("the evidence pack", () => {
 
   test("the three sample report hashes are printed in full", async ({ page }) => {
     await page.goto("/evidence");
-    const body = await page.locator("body").innerText();
-    const hashes = body.match(/sha256:[0-9a-f]{64}/g) ?? [];
-    expect(hashes.length).toBeGreaterThanOrEqual(3);
+
+    /* Asserted against the cells rather than against a snapshot of the body's
+       innerText. innerText is read once, at the instant it is called, and a
+       page still being laid out answers with nothing — which failed this test
+       in CI, under load, for a reason that had nothing to do with the hashes.
+       Every other test on this page waits for what it is about to read; this
+       one now does too, and it checks each hash is whole rather than counting
+       matches anywhere on the page. */
+    const cells = page.locator("#samples .mono-cell");
+
+    await expect(cells).toHaveCount(3);
+
+    for (const cell of await cells.all()) {
+      await expect(cell).toHaveText(/^sha256:[0-9a-f]{64}$/);
+    }
   });
 });
 
