@@ -81,10 +81,17 @@ test.describe("the AI boundary proof", () => {
      still looks fine and no longer demonstrates anything. */
   test("the 100/100 vector, the non-binding flag and the absent transaction are all stated", async ({ page }) => {
     await page.goto("/evidence/ai-boundary");
-    const body = await page.locator("body").innerText();
-    expect(body).toMatch(/100\s*\/\s*100/);
-    expect(body).toMatch(/binding/i);
-    expect(body).toMatch(/none/i);
+    await expect(page.getByRole("heading", { name: /AI cannot move money/i })).toBeVisible();
+
+    /* `toContainText` retries; reading innerText into a variable does not. The
+       snapshot version failed in CI having navigated and read in the same
+       breath, which proved nothing about the page and only that the runner
+       was busy. */
+    const body = page.locator("body");
+
+    await expect(body).toContainText(/100\s*\/\s*100/, { useInnerText: true });
+    await expect(body).toContainText(/binding/i, { useInnerText: true });
+    await expect(body).toContainText(/none/i, { useInnerText: true });
   });
 
   test("the rejected-attempt table is present", async ({ page }) => {
@@ -113,9 +120,13 @@ test.describe("public engagement records", () => {
     await expect(page.getByText(/reclaimed by sponsor/i).first()).toBeVisible();
     await expect(page.getByText(/paid to builder/i).first()).toBeVisible();
 
-    const body = await page.locator("body").innerText();
-    expect(body).toMatch(/PAID TO BUILDER\s+0\s+USDC/i);
-    expect(body).toMatch(/RECLAIMED BY SPONSOR\s+25\s+USDC/i);
+    /* useInnerText because these patterns span a label and its figure, which
+       are separate elements: textContent would run them together and the
+       whitespace in the pattern would never match. */
+    const body = page.locator("body");
+
+    await expect(body).toContainText(/PAID TO BUILDER\s+0\s+USDC/i, { useInnerText: true });
+    await expect(body).toContainText(/RECLAIMED BY SPONSOR\s+25\s+USDC/i, { useInnerText: true });
   });
 
   test("a public record links out to the ledger rather than asking to be believed", async ({ page }) => {
