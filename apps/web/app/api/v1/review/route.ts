@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { AdvisoryUnavailableError, ReportValidationError, generateReport } from "@sprintos/advisory";
-import { AcceptanceCriterion, EvidenceLink, MAX_CRITERIA, MAX_EVIDENCE } from "@sprintos/schemas/milestone";
+import { AcceptanceCriterion, EvidenceLink, MAX_EVIDENCE, MAX_REVIEW_CRITERIA } from "@sprintos/schemas/milestone";
 import { hashApiKey } from "@/lib/api-keys";
 import { StoreUnavailableError, store } from "@/lib/store";
 import { acquireJobLock, releaseJobLock, takeRateLimit } from "@/lib/rate-limit";
@@ -25,12 +25,24 @@ import { requestBodyIsTooLarge } from "@/lib/request-security";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const DEEP_REVIEW_OPTIONS = { reasoningEffort: "medium" as const, maxOutputTokens: 6_000 };
+const DEEP_REVIEW_OPTIONS = { reasoningEffort: "medium" as const, maxOutputTokens: 6_000, deepSource: true as const };
+
+/**
+ * How many reviews one key may have in flight at once.
+ *
+ * The lock exists to stop a caller double-firing the same request, not to
+ * serialise a batch. A platform judging a hundred submissions holds one key
+ * for the whole run, so a single slot would make the lock a throughput
+ * ceiling: at a couple of minutes a deep review, a hundred projects would
+ * take an afternoon to come back one at a time. Five is a bound that still
+ * stops one key opening unlimited model calls.
+ */
+const IN_FLIGHT_PER_KEY = 5;
 
 const Body = z.object({
   title: z.string().min(1).max(200),
   outcome: z.string().min(1).max(500).optional(),
-  criteria: z.array(AcceptanceCriterion).min(1).max(MAX_CRITERIA),
+  criteria: z.array(AcceptanceCriterion).min(1).max(MAX_REVIEW_CRITERIA),
   evidence_links: z.array(EvidenceLink).min(1).max(MAX_EVIDENCE),
   note: z.string().max(2000).optional(),
   kind: z.enum(["standard", "deep"]).default("standard"),
@@ -79,10 +91,14 @@ export async function POST(request: Request) {
 
   /* A job lock per caller rather than per submission: this route has no
      notion of "milestone version" to key on, and one caller double-firing a
-     request is exactly the case the lock exists to stop. */
+     request is exactly the case the lock exists to stop. Several at once are
+     allowed, because a caller reviewing a batch is not double-firing. */
   const jobKey = `review-api-job:${caller.label}`;
-  if (!acquireJobLock(jobKey)) {
-    return NextResponse.json({ error: "A review is already running for this key. Wait for it to finish." }, { status: 409 });
+  if (!acquireJobLock(jobKey, Date.now(), IN_FLIGHT_PER_KEY)) {
+    return NextResponse.json(
+      { error: `This key already has ${IN_FLIGHT_PER_KEY} reviews running. Wait for one to finish.` },
+      { status: 409, headers: { "retry-after": "30" } },
+    );
   }
 
   try {

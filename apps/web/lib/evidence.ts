@@ -159,7 +159,7 @@ export const SECTIONS: EvidenceSection[] = [
           "Up to five acceptance criteria and up to five builder-selected evidence links per milestone: repository, commit, pull request, test result, documentation page, or demo.",
         status: "done",
         detail:
-          "MAX_CRITERIA and MAX_EVIDENCE are both 5 and enforced by the schema on every write. The six evidence types are exactly the six the SOW names.",
+          "MAX_CRITERIA and MAX_EVIDENCE are both 5 and enforced by the schema on every write to an engagement. The six evidence types are exactly the six the SOW names. The public Review API, which has no escrow behind it, reads a caller's own frozen rubric under its own higher ceiling (MAX_REVIEW_CRITERIA) — a hackathon's judges fix a dozen criteria before any project is submitted, and capping theirs at five would silently drop criteria they committed to.",
         refs: [{ label: "milestone schema", href: file("packages/schemas/src/milestone.ts") }],
       },
       {

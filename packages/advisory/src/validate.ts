@@ -1,4 +1,4 @@
-import { AdvisoryReport, type CriteriaDocument, type EvidenceLink } from "@sprintos/schemas";
+import { AdvisoryReport, type CriteriaDocument, type EvidenceLink, type SecurityFindingKind } from "@sprintos/schemas";
 
 /**
  * Checks applied to the model's output before a reviewer ever sees it.
@@ -22,9 +22,19 @@ export interface DraftCriterion {
   id: string;
   text: string;
   verdict: string;
+  /** Zero to a hundred. Optional — see CriterionAssessment's own doc comment. */
+  score?: number;
   confidence: string;
   supporting_links: string[];
   rationale: string;
+}
+
+/** Present only when the model was asked for it — a deep review that read source. */
+export interface DraftSecurityFinding {
+  kind: SecurityFindingKind;
+  severity: "high" | "medium" | "low";
+  path: string;
+  detail: string;
 }
 
 export interface Draft {
@@ -33,6 +43,7 @@ export interface Draft {
   criteria: DraftCriterion[];
   evidence: unknown[];
   missing_information: string[];
+  security_findings?: DraftSecurityFinding[];
 }
 
 /** Compare URLs without tripping over a trailing slash or a `.git` suffix. */

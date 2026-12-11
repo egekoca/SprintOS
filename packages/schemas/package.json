@@ -20,7 +20,7 @@
     "emit-json-schema": "node --experimental-strip-types src/emit.ts"
   },
   "dependencies": {
-    "zod": "^4.1.5"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "typescript": "^5.9.2",
