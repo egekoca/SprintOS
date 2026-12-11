@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { Address, type FeeBumpTransaction, Transaction, TransactionBuilder, rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import { type ActivityAction, ActivityEntry } from "@sprintos/schemas";
 import type { ActivityEntry as ActivityEntryValue } from "@sprintos/schemas";
-import { NETWORK, SETTLEMENT_CONTRACT_ID } from "@/lib/stellar/config";
+import { NETWORK, NETWORK_MODE, SETTLEMENT_CONTRACT_ID } from "@/lib/stellar/config";
 import { StoreUnavailableError, appendActivity, store, validateEngagementId } from "@/lib/store";
-import { createdEngagementId } from "@/lib/activity";
+import { createdEngagementId, entriesOnNetwork } from "@/lib/activity";
 import { takeRateLimit } from "@/lib/rate-limit";
 import { isSameOrigin, requestBodyIsTooLarge, requestClientKey } from "@/lib/request-security";
 
@@ -93,7 +93,24 @@ export async function GET(request: Request) {
   }
   try {
     const log = await store.getActivity(engagementId);
-    return NextResponse.json({ entries: log?.entries ?? [] });
+
+    /* Only this network's entries. An engagement id is unique within one
+       network and one deployment of the contract, and this index is keyed by
+       the id alone, so entries recorded before the move to mainnet sit under
+       the same numbers as the mainnet engagements that replaced them.
+       Rendering those with the current network's explorer published links to
+       transactions that do not exist there.
+
+       Entries with no network at all are withheld for the same reason: they
+       predate the field, so which network they came from is exactly what is
+       unknown, and guessing is what produced the broken links. Withheld, the
+       page says plainly that nothing is indexed yet; assumed, it publishes a
+       dead link next to a real transaction hash and asks a reader to trust
+       both equally. `scripts/backfill-activity-network.mjs` resolves them
+       against the chain and stamps them, after which they return. */
+    const entries = entriesOnNetwork(log?.entries ?? [], NETWORK_MODE);
+
+    return NextResponse.json({ entries });
   } catch (error) {
     if (error instanceof StoreUnavailableError) {
       return NextResponse.json({ error: error.message }, { status: 503 });
@@ -201,6 +218,11 @@ export async function POST(request: Request) {
       action,
       tx_hash: txHash,
       actor: call.source,
+      /* The network this was read back from, recorded rather than inferred
+         later. Everything above was decoded from a transaction this
+         deployment fetched itself, so this is the one moment where which
+         network it came from is known for certain. */
+      network: NETWORK_MODE,
       /* The ledger's own timestamp, not the browser's clock. */
       at: new Date(confirmed.createdAt * 1000).toISOString(),
       ...(evidenceHash ? { evidence_hash: evidenceHash } : {}),
