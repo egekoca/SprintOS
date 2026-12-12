@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { AdvisoryUnavailableError, ReportValidationError, generateReport } from "@sprintos/advisory";
 import { AcceptanceCriterion, EvidenceLink, MAX_EVIDENCE, MAX_REVIEW_CRITERIA } from "@sprintos/schemas/milestone";
-import { hashApiKey } from "@/lib/api-keys";
+import { hashApiKey, recordApiKeyCall } from "@/lib/api-keys";
 import { StoreUnavailableError, store } from "@/lib/store";
 import { acquireJobLock, releaseJobLock, takeRateLimit } from "@/lib/rate-limit";
 import { requestBodyIsTooLarge } from "@/lib/request-security";
@@ -48,13 +48,16 @@ const Body = z.object({
   kind: z.enum(["standard", "deep"]).default("standard"),
 });
 
-async function authenticate(request: Request): Promise<{ label: string; rateLimitPerHour: number } | null> {
+async function authenticate(
+  request: Request,
+): Promise<{ label: string; rateLimitPerHour: number; keyHash: string } | null> {
   const auth = request.headers.get("authorization") ?? "";
   const match = auth.match(/^Bearer (sk_[0-9a-f]+)$/);
   const presented = match?.[1];
   if (!presented) return null;
-  const record = await store.getApiKey(hashApiKey(presented));
-  return record ? { label: record.label, rateLimitPerHour: record.rate_limit_per_hour } : null;
+  const keyHash = hashApiKey(presented);
+  const record = await store.getApiKey(keyHash);
+  return record ? { label: record.label, rateLimitPerHour: record.rate_limit_per_hour, keyHash } : null;
 }
 
 export async function POST(request: Request) {
@@ -62,7 +65,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Request body is too large." }, { status: 413 });
   }
 
-  let caller: { label: string; rateLimitPerHour: number } | null;
+  let caller: { label: string; rateLimitPerHour: number; keyHash: string } | null;
   try {
     caller = await authenticate(request);
   } catch (err) {
@@ -77,6 +80,7 @@ export async function POST(request: Request) {
 
   const rate = takeRateLimit(`review-api:${caller.label}`, caller.rateLimitPerHour, 60 * 60_000);
   if (!rate.allowed) {
+    await recordApiKeyCall(caller.keyHash, "refused", null);
     return NextResponse.json(
       { error: "Too many requests for this key this hour." },
       { status: 429, headers: { "retry-after": String(rate.retryAfterSeconds) } },
@@ -85,6 +89,7 @@ export async function POST(request: Request) {
 
   const parsed = Body.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
+    await recordApiKeyCall(caller.keyHash, "refused", null);
     return NextResponse.json({ error: "Invalid request.", issues: parsed.error.issues }, { status: 400 });
   }
   const { title, outcome, criteria, evidence_links, note, kind } = parsed.data;
@@ -95,6 +100,7 @@ export async function POST(request: Request) {
      allowed, because a caller reviewing a batch is not double-firing. */
   const jobKey = `review-api-job:${caller.label}`;
   if (!acquireJobLock(jobKey, Date.now(), IN_FLIGHT_PER_KEY)) {
+    await recordApiKeyCall(caller.keyHash, "refused", kind);
     return NextResponse.json(
       { error: `This key already has ${IN_FLIGHT_PER_KEY} reviews running. Wait for one to finish.` },
       { status: 409, headers: { "retry-after": "30" } },
@@ -103,6 +109,7 @@ export async function POST(request: Request) {
 
   try {
     if (!process.env.OPENAI_API_KEY?.trim()) {
+      await recordApiKeyCall(caller.keyHash, "failed", kind);
       return NextResponse.json({ error: "This deployment has no advisory service configured." }, { status: 503 });
     }
 
@@ -125,8 +132,10 @@ export async function POST(request: Request) {
       },
       ...(kind === "deep" ? DEEP_REVIEW_OPTIONS : {}),
     });
+    await recordApiKeyCall(caller.keyHash, "report", kind);
     return NextResponse.json({ report });
   } catch (err) {
+    await recordApiKeyCall(caller.keyHash, "failed", kind);
     if (err instanceof ReportValidationError) {
       return NextResponse.json({ error: "The generated report failed validation.", problems: err.problems }, { status: 422 });
     }

@@ -113,3 +113,49 @@ test.describe("authenticated abuse paths", () => {
    * real overlap would actually occur.
    */
 });
+
+/* The console reads the partner list and their traffic. It is behind the same
+   server-only secret the mint is, and it must stay that way: the list of who
+   integrates with SprintOS is not public, even though no key in it is usable. */
+test.describe("the partner console", () => {
+  test("the report is refused without the admin secret", async ({ request }) => {
+    const res = await request.get("/api/admin/api-keys");
+
+    expect(res.status()).toBe(401);
+  });
+
+  test("the report lists partners and their traffic, and carries nothing a partner sent", async ({ request }) => {
+    const res = await request.get("/api/admin/api-keys", {
+      headers: { authorization: "Bearer e2e-local-admin-secret" },
+    });
+
+    expect(res.status()).toBe(200);
+
+    const { partners } = (await res.json()) as { partners: Array<Record<string, unknown>> };
+
+    expect(Array.isArray(partners)).toBe(true);
+
+    for (const partner of partners) {
+      /* Enumerated rather than spot-checked: a field added later that could
+         carry a submission's title, criteria or links fails here. */
+      expect(Object.keys(partner).sort()).toEqual([
+        "calls",
+        "created_at",
+        "days",
+        "deep",
+        "failed",
+        "key_prefix",
+        "label",
+        "last_at",
+        "rate_limit_per_hour",
+        "refused",
+        "reports",
+        "standard",
+      ]);
+
+      /* The hash is not a secret, but the whole of it is an identifier people
+         start passing around. The label is the identifier. */
+      expect(String(partner["key_prefix"])).toHaveLength(8);
+    }
+  });
+});

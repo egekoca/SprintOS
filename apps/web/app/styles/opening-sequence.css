@@ -636,3 +636,20 @@ body:has(.rec-visual) .rec-orbit-message { visibility: visible; }
   .proof-facts strong { font-size: .9rem; }
   .proof-callout { padding: .9rem; }
 }
+
+/* ------------------------------------------------------- partner API console */
+.admin-unlock { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
+.admin-input {
+  flex: 1 1 22rem; padding: .7rem .9rem; border-radius: .5rem;
+  border: var(--rule); background: transparent; color: inherit;
+  font-family: var(--font-mono); font-size: .85rem;
+}
+.admin-input:focus-visible { outline: 2px solid var(--orange); outline-offset: 1px; }
+.admin-button {
+  padding: .7rem 1.1rem; border: 0; border-radius: .5rem; cursor: pointer;
+  background: var(--orange); color: #fff; font: inherit; font-weight: 600; font-size: .9rem;
+}
+.admin-button:disabled { opacity: .45; cursor: not-allowed; }
+.admin-button-quiet { background: transparent; color: var(--chalk-dim); border: var(--rule); font-weight: 500; }
+.admin-problem { margin-top: .8rem; font-size: .9rem; color: var(--broken, #d9534f); }
+.admin-dim { color: var(--chalk-faint); font-family: var(--font-mono); font-size: .7rem; }
