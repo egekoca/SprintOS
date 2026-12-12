@@ -127,7 +127,10 @@ async function main() {
 
     /* Same pathname, same content type, overwrite allowed: this is the entry
        it already was, with one fact added. */
-    await put(entry.pathname, JSON.stringify({ ...stored, network }, null, 2), {
+    /* Byte for byte how `writeBlobDoc` writes every other document, trailing
+       newline included, so a backfilled row is indistinguishable from one the
+       app wrote itself. */
+    await put(entry.pathname, `${JSON.stringify({ ...stored, network }, null, 2)}\n`, {
       access: "public",
       contentType: "application/json",
       addRandomSuffix: false,
