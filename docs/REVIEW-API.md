@@ -136,6 +136,16 @@ rubric (judges scoring one track against another, say) does that arithmetic
 itself rather than trusting a second implementation of it here. `verdict` is
 the human-readable read; `score` is the number to weight and sum.
 
+## What we record about your calls
+
+A count, and nothing else. For each key, per UTC day: how many calls arrived,
+how many returned a report, how many were refused, how many failed on our
+side, and how many asked for a deep review — plus the timestamp of the last
+one. That is what the partner console reads.
+
+No title, no criteria, no evidence links, no note, no report, no score. The
+guarantee below is not weakened to make a usage report nicer to look at.
+
 ## What this is not
 
 No submission, rubric, or evidence link is stored or anchored anywhere —

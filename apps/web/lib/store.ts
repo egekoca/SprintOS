@@ -119,6 +119,18 @@ function apiKeyKey(keyHash: string): string {
   return `api-keys/${keyHash}.json`;
 }
 
+const API_KEY_PREFIX = "api-keys";
+
+function usagePrefix(keyHash: string): string {
+  if (!/^[0-9a-f]{64}$/.test(keyHash)) throw new Error("Invalid API key hash.");
+  return `api-key-usage/${keyHash}`;
+}
+
+function usageKey(keyHash: string, day: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("Invalid usage day.");
+  return `${usagePrefix(keyHash)}/${day}.json`;
+}
+
 /**
  * Reviewer attestations, scoped to the exact evidence version they judge.
  *
@@ -179,6 +191,40 @@ export const ApiKeyRecord = z.object({
 });
 export type ApiKeyRecord = z.infer<typeof ApiKeyRecord>;
 
+/**
+ * One day of one key's traffic, and deliberately nothing else.
+ *
+ * `docs/REVIEW-API.md` promises that no submission, rubric or evidence link
+ * is stored anywhere, and that promise is the reason a partner can point this
+ * at private hackathon entries at all. So this counts calls and records when
+ * the last one was; it holds no title, no criteria, no links and no report.
+ * A day at a time, because "how much has this partner used" is a question
+ * about days, and a document per call would make the answer a scan of
+ * thousands of objects.
+ *
+ * Counts can undercount under concurrency: two serverless instances closing
+ * the same day's document at the same moment keep one increment. That is the
+ * same caveat `takeRateLimit` carries, and the number is a usage report
+ * rather than a bill.
+ */
+export const ApiKeyUsage = z.object({
+  key_hash: z.string().regex(/^[0-9a-f]{64}$/),
+  /** UTC, so a report does not shift under whoever is reading it. */
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  /** Authenticated calls that reached the route, whatever became of them. */
+  calls: z.number().int().min(0).default(0),
+  /** Calls that returned a report. */
+  reports: z.number().int().min(0).default(0),
+  /** Refused by us: rate limit, too many in flight, a body that did not parse. */
+  refused: z.number().int().min(0).default(0),
+  /** Failed on our side: no advisory service, a report that would not validate, an error. */
+  failed: z.number().int().min(0).default(0),
+  standard: z.number().int().min(0).default(0),
+  deep: z.number().int().min(0).default(0),
+  last_at: z.iso.datetime(),
+});
+export type ApiKeyUsage = z.infer<typeof ApiKeyUsage>;
+
 export interface DocumentStore {
   putProject(project: Project): Promise<void>;
   getProject(engagementId: string): Promise<Project | null>;
@@ -202,6 +248,10 @@ export interface DocumentStore {
   ): Promise<ReviewerAttestation[]>;
   putApiKey(record: ApiKeyRecord): Promise<void>;
   getApiKey(keyHash: string): Promise<ApiKeyRecord | null>;
+  /** Every key this deployment has issued. Admin-only: the hashes are not secrets, but the list of partners is. */
+  listApiKeys(): Promise<ApiKeyRecord[]>;
+  putApiKeyUsage(usage: ApiKeyUsage): Promise<void>;
+  listApiKeyUsage(keyHash: string): Promise<ApiKeyUsage[]>;
 }
 
 function parse<T>(raw: string, schema: z.ZodType<T>): T | null {
@@ -305,6 +355,12 @@ export const fileStore: DocumentStore = {
     await writeFileDoc(apiKeyKey(record.key_hash), record);
   },
   getApiKey: (keyHash) => readFileDoc(apiKeyKey(keyHash), ApiKeyRecord),
+  listApiKeys: () => readFileDir(API_KEY_PREFIX, ApiKeyRecord),
+
+  async putApiKeyUsage(usage) {
+    await writeFileDoc(usageKey(usage.key_hash, usage.day), usage);
+  },
+  listApiKeyUsage: (keyHash) => readFileDir(usagePrefix(keyHash), ApiKeyUsage),
 };
 
 /* ----------------------------------------------------------- vercel blob */
@@ -398,6 +454,12 @@ export const blobStore: DocumentStore = {
     await writeBlobDoc(apiKeyKey(record.key_hash), record);
   },
   getApiKey: (keyHash) => readBlobDoc(apiKeyKey(keyHash), ApiKeyRecord),
+  listApiKeys: () => readBlobDir(API_KEY_PREFIX, ApiKeyRecord),
+
+  async putApiKeyUsage(usage) {
+    await writeBlobDoc(usageKey(usage.key_hash, usage.day), usage);
+  },
+  listApiKeyUsage: (keyHash) => readBlobDir(usagePrefix(keyHash), ApiKeyUsage),
 };
 
 async function readBlobDir<T>(prefix: string, schema: z.ZodType<T>): Promise<T[]> {
