@@ -159,3 +159,30 @@ test.describe("the partner console", () => {
     }
   });
 });
+
+/* The one-off migration that stamps each settlement entry with the network it
+   was read from. It runs server-side because the storage credential lives
+   there and nowhere else, which means the admin secret is the only thing
+   standing in front of a write to the live store. */
+test.describe("the activity backfill", () => {
+  test("is refused without the admin secret", async ({ request }) => {
+    const res = await request.post("/api/admin/backfill-activity");
+
+    expect(res.status()).toBe(401);
+  });
+
+  test("changes nothing unless it is asked to in so many words", async ({ request }) => {
+    const res = await request.post("/api/admin/backfill-activity", {
+      headers: { authorization: "Bearer e2e-local-admin-secret" },
+    });
+
+    expect(res.status()).toBe(200);
+
+    const body = (await res.json()) as { written: boolean; note?: string };
+
+    /* A migration that wrote by default would be one curl away from a store
+       nobody meant to change. The dry run is the default and says so. */
+    expect(body.written).toBe(false);
+    expect(body.note).toContain("Nothing was changed");
+  });
+});

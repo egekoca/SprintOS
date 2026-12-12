@@ -252,6 +252,12 @@ export interface DocumentStore {
   listApiKeys(): Promise<ApiKeyRecord[]>;
   putApiKeyUsage(usage: ApiKeyUsage): Promise<void>;
   listApiKeyUsage(keyHash: string): Promise<ApiKeyUsage[]>;
+  /**
+   * Every engagement that has a settlement log, for the one-off backfill that
+   * stamps each entry with the network it was read from. Not used by any page:
+   * the engagement pages ask for the log they need by id.
+   */
+  listActivityEngagementIds(): Promise<string[]>;
 }
 
 function parse<T>(raw: string, schema: z.ZodType<T>): T | null {
@@ -357,6 +363,14 @@ export const fileStore: DocumentStore = {
   getApiKey: (keyHash) => readFileDoc(apiKeyKey(keyHash), ApiKeyRecord),
   listApiKeys: () => readFileDir(API_KEY_PREFIX, ApiKeyRecord),
 
+  async listActivityEngagementIds() {
+    const dir = join(ROOT, "activity");
+    if (!existsSync(dir)) return [];
+    return (await readdir(dir))
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => name.slice(0, -".json".length));
+  },
+
   async putApiKeyUsage(usage) {
     await writeFileDoc(usageKey(usage.key_hash, usage.day), usage);
   },
@@ -455,6 +469,27 @@ export const blobStore: DocumentStore = {
   },
   getApiKey: (keyHash) => readBlobDoc(apiKeyKey(keyHash), ApiKeyRecord),
   listApiKeys: () => readBlobDir(API_KEY_PREFIX, ApiKeyRecord),
+
+  async listActivityEngagementIds() {
+    const { list } = await blob();
+    const ids = new Set<string>();
+    let cursor: string | undefined;
+
+    do {
+      const page = await list({ prefix: "activity/", limit: 1_000, ...(cursor ? { cursor } : {}) });
+
+      for (const item of page.blobs) {
+        /* `activity/<engagementId>/<txHash>.json` — the id is the segment
+           between the prefix and the file. */
+        const id = item.pathname.split("/")[1];
+        if (id !== undefined && /^(0|[1-9]\d*)$/.test(id)) ids.add(id);
+      }
+
+      cursor = page.hasMore ? page.cursor : undefined;
+    } while (cursor);
+
+    return [...ids].sort((a, b) => Number(a) - Number(b));
+  },
 
   async putApiKeyUsage(usage) {
     await writeBlobDoc(usageKey(usage.key_hash, usage.day), usage);
