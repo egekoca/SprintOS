@@ -27,7 +27,19 @@
  * delete history it cannot explain.
  */
 
-import { list, put } from "@vercel/blob";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+
+/*
+  `@vercel/blob` belongs to apps/web, not to the repository root, and ESM
+  resolves a bare specifier from the importing file's own location — so a
+  plain import here fails with ERR_MODULE_NOT_FOUND however the script is
+  invoked. Resolving it against the web app's package.json is the honest
+  fix: this script talks to that app's store, so it should borrow that app's
+  copy rather than the root growing a duplicate dependency for one script.
+*/
+const fromWebApp = createRequire(new URL("../apps/web/package.json", import.meta.url));
+const { list, put } = await import(pathToFileURL(fromWebApp.resolve("@vercel/blob")).href);
 
 const WRITE = process.argv.includes("--write");
 
@@ -137,4 +149,22 @@ async function main() {
   if (!WRITE) console.log("\nNothing was changed. Pass --write to apply.");
 }
 
-await main();
+try {
+  await main();
+} catch (thrown) {
+  /* A stack trace from inside the blob client answers a question nobody
+     asked. What an operator needs is which step refused them. */
+  const why = thrown instanceof Error ? thrown.message : String(thrown);
+
+  console.error(`\nThe backfill stopped: ${why}`);
+
+  if (/access denied|unauthorized|token/i.test(why)) {
+    console.error(
+      "That reads like the token. BLOB_READ_WRITE_TOKEN must be the one this\n" +
+        "deployment's store uses — `vercel env pull` from the production\n" +
+        "environment, not a preview one.",
+    );
+  }
+
+  process.exit(1);
+}
