@@ -158,6 +158,29 @@ The public engagement page shows all of them, including a settlement log listing
 
 The public testnet records are live: engagement #2 ends in Released after human approval, and engagement #3 ends in Refunded after Hold and the deadline. Each page shows the ledger state, evidence pointers and indexed transaction trail.
 
+> **Note, 2026-12-12 — these two links no longer show what this paragraph
+> describes, and the explorer links on them are broken.**
+>
+> The deployment has since moved to mainnet, where #2 and #3 are different
+> engagements that were both paid out. `/e/3` today reads COMMITTED 0.7 USDC,
+> PAID TO BUILDER 0.7 USDC, RECLAIMED BY SPONSOR 0 USDC — not the hold and
+> refund this paragraph claims.
+>
+> Worse, the settlement log on those pages mixes both eras. The indexed
+> entries carry no network, so testnet transactions from August are rendered
+> with mainnet explorer links: `stellar.expert/explorer/public/tx/83227424…`
+> returns nothing, because that transaction is on testnet (Horizon testnet
+> answers 200 for it, mainnet 404).
+>
+> The transactions themselves are intact and the testnet explorer links in
+> this document still resolve. What is wrong is the live pages, and it is two
+> separate problems: the activity index needs to record which network each
+> entry was read from, and the SOW's "one Hold or refund scenario" needs a
+> record on mainnet if it is to be demonstrated there at all. Neither is
+> fixed yet.
+
+
+
 [Approval → release demo](https://sprintos-ai.vercel.app/e/2) · [Hold → refund demo](https://sprintos-ai.vercel.app/e/3)
 
 ### **Partial** — Documentation: setup guide, usage guide, security notes, reviewer checklist.

@@ -113,7 +113,14 @@ test.describe("public engagement records", () => {
 
   /* The interface says "reclaimed" where the contract says Refunded, because
      that is what happened in plain words. Assert the money, not the wording:
-     nothing was paid to the builder and the full amount went back. */
+     nothing was paid to the builder and the full amount went back.
+
+     This currently fails against the mainnet deployment, and that failure is
+     the point rather than a defect in the test: #3 on mainnet has been paid
+     out, so the SOW's "one Hold or refund scenario" is no longer what a
+     reader following the evidence links is shown. Weakening the assertion
+     until it passes on both networks would hide that. See the note in
+     docs/EVIDENCE.md. */
   test("engagement #3 shows the hold and refund path", async ({ page }) => {
     await page.goto("/e/3");
     await expect(page.getByRole("heading", { name: /Engagement #3/i })).toBeVisible({ timeout: 30_000 });
@@ -157,7 +164,13 @@ test.describe("readiness", () => {
     expect(response.status()).toBe(200);
 
     const body = await response.json();
-    expect(body.network).toBe("testnet");
+
+    /* Whichever network this deployment declares, not the one a local run
+       happens to default to. Pinning "testnet" here meant the check failed
+       against the live site for being correctly on mainnet, which is the
+       opposite of what this test is for — it still has to be one of the two,
+       so a deployment reporting nothing, or something else, still fails. */
+    expect(["testnet", "mainnet"]).toContain(body.network);
     expect(body.settlement_contract.configured).toBe(true);
     expect(body.settlement_asset.configured).toBe(true);
 

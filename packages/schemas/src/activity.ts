@@ -50,6 +50,23 @@ export const ActivityEntry = z.object({
   tx_hash: z.string().regex(/^[0-9a-f]{64}$/, "Expected a 32-byte hexadecimal transaction hash"),
   /** The account that signed it. */
   actor: z.string().regex(/^G[A-Z2-7]{55}$/, "Expected a Stellar account id"),
+  /**
+   * The network this transaction was read back from.
+   *
+   * An engagement id is only unique within one network and one deployment of
+   * the contract, and this index is keyed by that id alone. When the
+   * deployment moved from testnet to mainnet, August's testnet entries stayed
+   * under the same numbers and were rendered with the new network's explorer,
+   * publishing links to transactions that do not exist there. Recording where
+   * an entry was actually read means the interface can show only the ones
+   * that belong to the network it is reading.
+   *
+   * Optional because entries written before this field existed do not carry
+   * it. An entry with no network is not assumed to belong to the current one
+   * — that assumption is the defect — so it is withheld until a backfill
+   * resolves it against the chain.
+   */
+  network: z.enum(["testnet", "mainnet"]).optional(),
   at: z.iso.datetime(),
   /**
    * The evidence hash a `submit_evidence` call carried, decoded from its own
