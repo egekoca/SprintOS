@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { MAX_EVIDENCE } from "@sprintos/schemas/milestone";
 import {
   type AdvisoryReport,
   type CriteriaDocument,
@@ -291,6 +292,8 @@ export async function generateReport(options: GenerateOptions): Promise<Advisory
     );
   }
 
+  renumbered(draft, criteria);
+
   validateDraft(draft, criteria, evidence.links);
 
   /* Store the sponsor's own id for each criterion, not whatever spelling the
@@ -355,6 +358,68 @@ export function securityOf(draft: Draft, readFully: boolean): SecurityReview {
  * `binding: false` and the disclaimer are written here, from constants, not
  * copied from anything the model produced.
  */
+/**
+ * The model answering with the list number instead of the criterion id.
+ *
+ * The prompt numbers the criteria — "1. [technical] Technical execution" —
+ * and asks for the id in brackets. Occasionally the answer comes back keyed
+ * `1`, `2`, `3`. Everything about the assessment is sound; only the label is
+ * wrong, and refusing it costs a caller a paid review and a 422 over a
+ * naming slip.
+ *
+ * Recovered only when it is unambiguous: not one returned id matches a real
+ * criterion, there are exactly as many as were asked for, and they are
+ * exactly the numbers 1..n. The number is then read as the position in the
+ * list the prompt printed, which is the only thing it could have been. Any
+ * doubt and nothing is touched — `validateDraft` refuses it a moment later,
+ * which is the right outcome for an answer nobody can place.
+ */
+export function renumbered(draft: Draft, criteria: CriteriaDocument): void {
+  const given = draft.criteria.map((one) => normalizeCriterionId(one.id));
+  const asked = criteria.criteria.map((one) => normalizeCriterionId(one.id));
+
+  if (given.length !== asked.length) return;
+  if (given.some((id) => asked.includes(id))) return;
+
+  const numbers = given.map((id) => Number(id));
+
+  if (numbers.some((n) => !Number.isInteger(n))) return;
+  if ([...numbers].sort((a, b) => a - b).join() !== asked.map((_, i) => i + 1).join()) return;
+
+  draft.criteria = draft.criteria.map((assessed) => {
+    const match = criteria.criteria[Number(normalizeCriterionId(assessed.id)) - 1];
+
+    return match ? { ...assessed, id: match.id, text: match.text } : assessed;
+  });
+}
+
+/**
+ * The report schema's own caps, applied where the report is written.
+ *
+ * A deep review reads far more than a README, and the model writes to match:
+ * longer rationales, longer notes about what is missing. Reaching a cap here
+ * used to throw out of `parseReport`, past the catch around the model call,
+ * and the public Review API could only answer that as a 500 — discarding a
+ * call that had already been paid for and whose judgement was sound, over a
+ * sentence being too long.
+ *
+ * A trimmed rationale is still the model's reasoning, and it says it was
+ * trimmed. Refusing the whole report tells a reader nothing at all.
+ */
+const MAX_RATIONALE = 600;
+const MAX_MISSING_NOTE = 300;
+const MAX_MISSING_NOTES = 20;
+
+/** Cut to fit, on a word boundary when one is near, and say so. */
+function fitted(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+
+  const cut = text.slice(0, limit - 1);
+  const space = cut.lastIndexOf(" ");
+
+  return `${(space > limit - 80 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
 export function assembleReport(input: AssembleInput): AdvisoryReport {
   const { draft, criteria, evidence, fetched, model, security } = input;
 
@@ -369,7 +434,13 @@ export function assembleReport(input: AssembleInput): AdvisoryReport {
     disclaimer: DISCLAIMER,
     advisory_score: draft.advisory_score,
     recommendation: draft.recommendation as AdvisoryReport["recommendation"],
-    criteria: draft.criteria as AdvisoryReport["criteria"],
+    criteria: draft.criteria.map((assessed) => ({
+      ...assessed,
+      rationale: fitted(assessed.rationale, MAX_RATIONALE),
+      /* The same link cited twice is one citation. Repeats were reaching the
+         five-link cap without adding a single source. */
+      supporting_links: [...new Set(assessed.supporting_links)].slice(0, MAX_EVIDENCE),
+    })) as AdvisoryReport["criteria"],
     evidence: fetched.map((f) => ({
       url: f.url,
       type: f.type,
@@ -378,7 +449,9 @@ export function assembleReport(input: AssembleInput): AdvisoryReport {
       summary: f.fetched ? summarize(f.content) : (f.error ?? "Not retrieved."),
       ...(f.error ? { error: f.error } : {}),
     })),
-    missing_information: draft.missing_information,
+    missing_information: draft.missing_information
+      .slice(0, MAX_MISSING_NOTES)
+      .map((note) => fitted(note, MAX_MISSING_NOTE)),
     /* Omitted, never emptied, when no source was read: the absence of the
        field and an empty findings list say different things, and only one of
        them is "code was read and nothing was noticed". */
