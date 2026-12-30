@@ -101,17 +101,31 @@ test.describe("authenticated abuse paths", () => {
     expect(third.headers()["retry-after"]).toBeTruthy();
   });
 
-  /*
-   * The job-lock mechanism itself (acquire/release/TTL reclaim) is unit
-   * tested directly in lib/rate-limit.test.ts. A true HTTP-level race for
-   * `review-api-job:<label>` is deliberately not attempted here: with
-   * OPENAI_API_KEY cleared, the route's own critical section is so fast that
-   * two requests fired via Promise.all rarely land inside the same window —
-   * asserting on that timing would be a flaky test standing in for a real
-   * one, which is worse than no test. The route wires the same lock
-   * primitive the unit tests already cover; production traffic is where a
-   * real overlap would actually occur.
-   */
+  test("the API rejects ambiguous criteria and partial weights before reaching the provider", async ({ request }) => {
+    const key = await mintKey(request, `e2e-rubric-${Date.now()}`, 10);
+    for (const second of [{ id: "[C1]", weight_bps: 5000 }, { id: "c2" }]) {
+      const res = await request.post("/api/v1/review", {
+        headers: { authorization: `Bearer ${key}` },
+        data: { ...reviewBody(), criteria: [
+          { id: "c1", text: "Source verification", evidence_type: "source", weight_bps: 5000 },
+          { text: "Project demo", ...second },
+        ] },
+      });
+      expect(res.status()).toBe(400);
+    }
+  });
+
+  test("keys with the same display name have independent quotas", async ({ request }) => {
+    const label = `e2e-two-keys-${Date.now()}`;
+    for (let i = 0; i < 2; i++) {
+      const key = await mintKey(request, label, 1);
+      const res = await request.post("/api/v1/review", {
+        headers: { authorization: `Bearer ${key}` },
+        data: reviewBody(),
+      });
+      expect(res.status()).toBe(503);
+    }
+  });
 });
 
 /* The console reads the partner list and their traffic. It is behind the same
