@@ -18,6 +18,10 @@ export function hashApiKey(key: string): string {
   return createHash("sha256").update(key, "utf8").digest("hex");
 }
 
+// Serialize updates from concurrent workers in this process. Across instances,
+// the usage dashboard remains an estimate. Quota enforcement is independent.
+const writing = new Map<string, Promise<void>>();
+
 /**
  * Count one call against a key's day, and record nothing about what it said.
  *
@@ -35,9 +39,10 @@ export async function recordApiKeyCall(
   kind: "standard" | "deep" | null,
   now = new Date(),
 ): Promise<void> {
-  try {
-    const day = now.toISOString().slice(0, 10);
-    const existing = (await store.listApiKeyUsage(keyHash)).find((one) => one.day === day);
+  const day = now.toISOString().slice(0, 10);
+  const previous = writing.get(keyHash) ?? Promise.resolve();
+  const pending = previous.then(async () => {
+    const existing = await store.getApiKeyUsage(keyHash, day);
 
     await store.putApiKeyUsage(
       ApiKeyUsage.parse({
@@ -52,7 +57,8 @@ export async function recordApiKeyCall(
         last_at: now.toISOString(),
       }),
     );
-  } catch {
-    /* Reporting is not the product. */
-  }
+  }).catch(() => {});
+  writing.set(keyHash, pending);
+  await pending;
+  if (writing.get(keyHash) === pending) writing.delete(keyHash);
 }

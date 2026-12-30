@@ -6,7 +6,7 @@ interface OpenAIResponseBody {
   usage?: {
     input_tokens?: number;
     output_tokens?: number;
-    input_tokens_details?: { cached_tokens?: number };
+    input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
     output_tokens_details?: { reasoning_tokens?: number };
   };
   error?: {
@@ -28,11 +28,11 @@ interface OpenAIResponseBody {
 export interface Usage {
   inputTokens: number;
   cachedInputTokens: number;
+  /** Billed at 1.25 times the input rate. */
+  cacheWriteTokens: number;
   outputTokens: number;
   reasoningTokens: number;
 }
-
-export let lastUsage: Usage | null = null;
 
 export interface StructuredOutputRequest {
   model: string;
@@ -43,6 +43,10 @@ export interface StructuredOutputRequest {
   maxOutputTokens: number;
   reasoningEffort?: "low" | "medium" | "high" | "xhigh";
   temperature?: number;
+  /** The same request will be sent again within minutes, so storing it once is cheaper than paying for it twice. */
+  repeated?: boolean;
+  onUsage?: (usage: Usage) => void;
+  signal?: AbortSignal;
 }
 
 export function jsonSchemaTextFormat(name: string, schema: unknown) {
@@ -85,24 +89,32 @@ export async function requestStructuredJson(request: StructuredOutputRequest): P
     throw new Error("OPENAI_API_KEY is not configured.");
   }
 
+  // From GPT-5.6 on, the default stores every prompt and bills it at 1.25 times
+  // the input rate, whether or not anything ever reads it back. Older models
+  // reject the setting.
+  const choosesCache = /^gpt-(?:5\.[6-9]|[6-9])(?:\D|$)/.test(request.model);
+  const stored = choosesCache && request.repeated ? { prompt_cache_breakpoint: { mode: "explicit" } } : {};
   const payload = {
     model: request.model,
     instructions: request.instructions,
     input: [
       {
         role: "user",
-        content: [{ type: "input_text", text: request.input }],
+        content: [{ type: "input_text", text: request.input, ...stored }],
       },
     ],
     max_output_tokens: request.maxOutputTokens,
     reasoning: { effort: request.reasoningEffort ?? "medium" },
     store: false,
+    ...(choosesCache ? { prompt_cache_options: { mode: "explicit" } } : {}),
     text: { format: jsonSchemaTextFormat(request.name, request.schema) },
     ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
   };
 
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
+    signal: request.signal,
+    redirect: "error",
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
@@ -114,20 +126,10 @@ export async function requestStructuredJson(request: StructuredOutputRequest): P
   const body = parseResponseBody(bodyText);
 
   if (!response.ok) {
-    /* The provider's own message is written for whoever holds the key, and it
-       quotes that key back — a browser showed a reviewer the first characters
-       of the deployment's secret because this text was passed straight
-       through. What reaches the caller says what happened and what to do; the
-       detail goes to the server log, where the operator can actually act on it.
-
-       Anything with a body is logged, including a 401. A wrong key is exactly
-       the failure an operator needs told about, and the log is not the place
-       the leak was. */
-    console.error(
-      `[advisory] OpenAI request failed (HTTP ${response.status}):`,
-      body?.error?.message ?? bodyText.slice(0, 500),
-    );
-
+    // Upstream error bodies can quote a credential or a submitted prompt.
+    // Its error code cannot, and an empty account looks like a busy one without it.
+    const code = /^[a-z_]{1,60}$/.test(body?.error?.code ?? "") ? ` ${body?.error?.code}` : "";
+    console.error(`[advisory] OpenAI request failed (HTTP ${response.status}${code})`);
     if (response.status === 401 || response.status === 403) {
       throw new Error("The advisory service rejected this deployment's credentials.");
     }
@@ -142,25 +144,26 @@ export async function requestStructuredJson(request: StructuredOutputRequest): P
   }
 
   if (body.status && body.status !== "completed") {
-    const message = body.error?.message ?? `status ${body.status}`;
-    throw new Error(`OpenAI response did not complete: ${message}`);
+    throw new Error("The advisory response did not complete.");
   }
 
   /* Record what it cost. Reasoning tokens bill as output and are invisible in
      the response, so without this the only place the bill shows up is the
      provider's dashboard a day later. */
-  lastUsage = {
+  const usage = {
     inputTokens: body.usage?.input_tokens ?? 0,
     cachedInputTokens: body.usage?.input_tokens_details?.cached_tokens ?? 0,
+    cacheWriteTokens: body.usage?.input_tokens_details?.cache_write_tokens ?? 0,
     outputTokens: body.usage?.output_tokens ?? 0,
     reasoningTokens: body.usage?.output_tokens_details?.reasoning_tokens ?? 0,
   };
+  if (body.usage) request.onUsage?.(usage);
   if (process.env.SPRINTOS_LOG_USAGE) {
     // biome-ignore lint/suspicious/noConsole: opt-in cost diagnostic, off unless an operator asks for it
     console.info(
-      `[advisory] ${request.model} in=${lastUsage.inputTokens} ` +
-        `(cached ${lastUsage.cachedInputTokens}) out=${lastUsage.outputTokens} ` +
-        `(reasoning ${lastUsage.reasoningTokens})`,
+      `[advisory] ${request.model} in=${usage.inputTokens} ` +
+        `(cached ${usage.cachedInputTokens}) out=${usage.outputTokens} ` +
+        `(reasoning ${usage.reasoningTokens})`,
     );
   }
 

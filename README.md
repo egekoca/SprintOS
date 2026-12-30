@@ -1,6 +1,12 @@
 # SprintOS
 
-Milestone escrow on Stellar, deployed on mainnet and testnet. A sponsor locks
+SprintOS provides [AI review infrastructure](docs/REVIEW-API.md) for hackathons and grants.
+A platform sends its judging criteria and public evidence. SprintOS returns
+criterion scores, checked quotations, evidence gaps and optional source risk notes
+for a human judge. See the [StelHacks pilot plan (Türkçe)](docs/STELHACKS-PILOT.md)
+and run `pnpm review:pilot 300 30` for an offline budget comparison.
+
+SprintOS also runs milestone escrow on Stellar, deployed on mainnet and testnet. A sponsor locks
 USDC against up to three milestones, a builder anchors public proof that they
 were met, and an assigned human reviewer approves or holds the work.
 

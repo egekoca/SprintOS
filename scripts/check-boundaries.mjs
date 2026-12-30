@@ -86,7 +86,52 @@ export const FORBIDDEN_EXECUTION_PATTERNS = [
   { re: /\beval\s*\(/, why: "calls eval" },
   { re: /new\s+Function\s*\(/, why: "constructs a function from a string" },
   { re: /\bvm\.(Script|createContext|runIn)/, why: "runs code through node:vm" },
+  { re: /\bimport\s*\(\s*(?!["'])|\brequire\s*\(|\bcreateRequire\b/, why: "loads a module chosen at run time" },
+  { re: /\bprocess\.(binding|dlopen)\b|\bWebAssembly\b|\bnew\s+Worker\b/, why: "loads or starts foreign code" },
 ];
+
+/**
+ * Everything the review package may import. A list of what is allowed, not of
+ * what is forbidden: a new way to run code or write a file is refused before
+ * anybody has thought to name it.
+ */
+export const ALLOWED_IMPORTS = [
+  "node:crypto", "node:dns/promises", "node:https", "node:net", "zod", "@sprintos/schemas", "@sprintos/schemas/milestone",
+];
+const UNSHIPPED = /\.test\.ts$|\/(?:make-fixtures|sealed-check)\.ts$/;
+const PROTOCOLS = "docs/REVIEW-SECURITY-PROTOCOLS.md";
+
+/** The shipped advisory source, without tests and the offline fixture writer. */
+export function checkImports(dir = "packages/advisory/src") {
+  const problems = [];
+  for (const file of walk(join(root, dir))) {
+    if (UNSHIPPED.test(file)) continue;
+    for (const [, name] of readFileSync(file, "utf8").matchAll(/(?:\bfrom|\bimport|\bimport\s*\()\s*["']([^"'\n]+)["']/g)) {
+      if (!name.startsWith("./") && !ALLOWED_IMPORTS.includes(name)) {
+        problems.push(`${relative(root, file)} imports ${name}, which is not on the review package's list.`);
+      }
+    }
+  }
+  return problems;
+}
+
+/** A protocol nobody tests is a promise, and a test nobody wrote down protects nothing anyone knows about. */
+export function checkProtocols() {
+  const written = new Set([...readFileSync(join(root, PROTOCOLS), "utf8").matchAll(/^### (G-\d{2})\b/gm)].map((m) => m[1]));
+  const tested = new Set();
+  for (const dir of ["packages/advisory/src", "apps/web/app/api/v1"]) {
+    for (const file of walk(join(root, dir))) {
+      if (!/\.test\.ts$|\/sealed-check\.ts$/.test(file)) continue;
+      for (const [title] of readFileSync(file, "utf8").matchAll(/^\s*test\(\s*["'`][^\n]*/gm)) {
+        for (const [, id] of title.matchAll(/\[(G-\d{2})\]/g)) tested.add(id);
+      }
+    }
+  }
+  return [
+    ...[...written].filter((id) => !tested.has(id)).map((id) => `${PROTOCOLS} promises ${id}, and no test proves it.`),
+    ...[...tested].filter((id) => !written.has(id)).map((id) => `${id} is tested but not written in ${PROTOCOLS}.`),
+  ];
+}
 
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir)) {
@@ -107,7 +152,9 @@ function checkSource(file, problems) {
       problems.push(`${where} imports ${forbidden}.`);
     }
   }
-  for (const { re, why } of [...FORBIDDEN_PATTERNS, ...FORBIDDEN_EXECUTION_PATTERNS]) {
+  // Tests hold samples of hostile code as strings. They are not shipped, and may not handle a key either.
+  const shipped = !UNSHIPPED.test(file);
+  for (const { re, why } of [...FORBIDDEN_PATTERNS, ...(shipped ? FORBIDDEN_EXECUTION_PATTERNS : [])]) {
     // Skip the line if it is a comment explaining the rule rather than breaking it.
     const lines = source.split("\n");
     lines.forEach((line, i) => {
@@ -161,7 +208,7 @@ function isMain() {
 }
 
 if (isMain()) {
-  const problems = [...checkSealedPackages(), ...checkSealedPaths()];
+  const problems = [...checkSealedPackages(), ...checkSealedPaths(), ...checkImports(), ...checkProtocols()];
 
   if (problems.length > 0) {
     console.error("\n✗ Security boundary violated\n");
@@ -177,4 +224,5 @@ if (isMain()) {
   console.log("✓ Security boundary intact");
   console.log(`  ${SEALED_PACKAGES.join(", ")} carry no Stellar SDK, no signing code, and no execution of fetched content.`);
   console.log(`  ${SEALED_API_PATHS.join(", ")} carry no Stellar SDK and no signing code.`);
+  console.log(`  The review package imports only what it is allowed to, and every protocol in ${PROTOCOLS} has a test.`);
 }

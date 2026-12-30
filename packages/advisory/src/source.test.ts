@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isNoise, rankEntries, renderRepositorySource, tierOf } from "./source.ts";
+import { focusWords, isNoise, rankEntries, readingOrder, renderRepositorySource, tierOf } from "./source.ts";
 
 function blob(path: string) {
   return { path, type: "blob" as const };
@@ -64,4 +64,20 @@ test("renderRepositorySource names what was read and what was not", () => {
   assert.match(rendered, /--- src\/lib\.rs ---/);
   assert.match(rendered, /pub fn main\(\) \{\}/);
   assert.match(rendered, /src\/huge\.rs/);
+});
+
+test("the reading order reaches the screen where a user pays before settings, licences and generated files", () => {
+  const blob = (path: string, size = 4_000) => ({ path, type: "blob" as const, size });
+  const paths = [
+    ".eslintrc.cjs", ".gitignore", "LICENSE", "tailwind.config.ts", "tsconfig.json", "next-env.d.ts", "README.md", "package.json",
+    "contracts/ticket/Cargo.toml", "contracts/ticket/src/lib.rs", "contracts/ticket/test_snapshots/test/sale.1.json", "contracts/ticket/src/test.rs",
+    "src/components/ui/button.tsx", "src/app/layout.tsx", "src/app/events/[id]/purchase/page.tsx", "src/server/api/checkout.ts",
+  ];
+  const contents = new Map([["src/app/events/[id]/purchase/page.tsx", "onSubmit={sendPayment} loading error success"], ["src/app/layout.tsx", "<html>"]]);
+  const order = readingOrder(paths.map((path) => blob(path)), focusWords("The purchase flow shows loading and error states"), contents).map((one) => one.path);
+  assert.deepEqual(order.slice(0, 7), [
+    "README.md", "package.json", "contracts/ticket/src/lib.rs", "src/app/events/[id]/purchase/page.tsx",
+    "src/server/api/checkout.ts", "src/app/layout.tsx", "contracts/ticket/src/test.rs",
+  ]);
+  assert.equal(order.length, paths.length);
 });

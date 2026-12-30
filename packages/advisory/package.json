@@ -11,7 +11,8 @@
   "scripts": {
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --experimental-strip-types 'src/**/*.test.ts'",
+    "test": "node --test --experimental-strip-types 'src/**/*.test.ts' && pnpm test:sealed",
+    "test:sealed": "node --permission --allow-fs-read=* --experimental-strip-types src/sealed-check.ts",
     "fixtures": "node --experimental-strip-types src/make-fixtures.ts"
   },
   "dependencies": {

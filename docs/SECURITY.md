@@ -33,19 +33,30 @@ migration, not a fix — so do not treat the testnet address as permanent.
 
 ## Fetching public evidence
 
-Evidence fetches use credential-free HTTPS only. After DNS resolves, local,
-private, link-local, reserved and documentation IP ranges are refused; redirects
-are refused outright; response time and size are both bounded; binary content is
-rejected.
+External pages use HTTPS on port 443. The server checks DNS results and pins
+the connection to a validated public address while keeping the original host
+for TLS verification. Redirects are refused. Reads have time and byte limits.
+See [OWASP SSRF prevention](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html).
+Also restrict outbound connections at the network layer.
 
-What comes back is still text an attacker may have written. It is fenced as
-untrusted data in the model prompt, and the report is refused entirely if it
-cites a URL the builder never submitted — dropping such citations quietly would
-leave a reviewer reading a link nobody offered as evidence.
+Only the fixed GitHub API origin receives `SPRINTOS_GITHUB_PUBLIC_TOKEN`.
+Use a dedicated public-only credential with no private repository access.
+Repository contents are fetched after metadata explicitly indicates public
+visibility. The reader skips common credential files and masks recognizable
+token formats. These heuristics cannot guarantee removal of every secret.
+
+The Review API passes the team note and retrieved content as untrusted JSON
+data. The model has no tools. Returned source indices are resolved locally
+and quotations are checked against actual text. A matching excerpt may still
+be misleading or irrelevant. Keep a human reviewer in the loop and treat all
+returned text as untrusted. See [OWASP prompt injection prevention](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html).
 
 ## Deep review reads source, never runs it
 
-A Deep Review additionally reads a submitted repository's actual file tree and
+The full list of review protocols, each tied to the test that proves it, is in
+[REVIEW-SECURITY-PROTOCOLS.md (Türkçe)](REVIEW-SECURITY-PROTOCOLS.md).
+
+Deep review and opt-in standard sampling read a submitted repository's actual file tree and
 file contents through GitHub's API — more of a hackathon or milestone's real
 code, not only its README. Everything that comes back is still exactly the
 same kind of untrusted text as any other fetched evidence: no `git clone`, no
@@ -59,11 +70,14 @@ make anything run.
 
 ## API controls
 
-Advisory generation accepts same-origin requests and applies a small in-process
-rate limit. For a single-instance MVP that is defense in depth, not the whole
-defense. Before anyone exposes paid model generation publicly, a distributed
-deployment needs a shared rate limiter and wallet-backed reviewer
-authentication.
+The authenticated [Review API](REVIEW-API.md) enforces a 32 KiB request limit
+and uses per-key hourly counters and five expiring concurrent leases. Use the
+shared Redis REST settings on distributed deployments. Redis receives quota
+metadata only. Each completion releases its own lease. The partner console's
+daily counts are informational and independent of admission control.
+
+In-app milestone advisory generation separately uses same-origin checks and
+in-process rate limiting.
 
 ## The one advisory CI is told to pass over
 

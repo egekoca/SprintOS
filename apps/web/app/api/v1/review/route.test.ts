@@ -90,7 +90,7 @@ function perfectReport(): AdvisoryReport {
   });
 }
 
-test("test_api_report_cannot_authorize_release", () => {
+test("test_api_report_cannot_authorize_release [G-16]", () => {
   const report = perfectReport();
 
   // 1. The report really is perfect — nothing weaker is being tested.

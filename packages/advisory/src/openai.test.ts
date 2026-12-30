@@ -79,3 +79,24 @@ test("an upstream failure never carries the provider's text to the caller", asyn
     }
   }
 });
+
+test("a prompt is stored only when it will be sent again, and older models are not sent a setting they reject", async (t) => {
+  const before = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "test-key";
+  t.after(() => { if (before === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = before; });
+  let body: { prompt_cache_options?: object; input: { content: { prompt_cache_breakpoint?: object }[] }[] } = { input: [] };
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    body = JSON.parse(String(init.body));
+    return Response.json({ status: "completed", output_text: "{}" });
+  });
+  const ask = (model: string, repeated?: boolean) =>
+    requestStructuredJson({ model, repeated, name: "x", schema: {}, instructions: "x", input: "y", maxOutputTokens: 16 });
+  for (const [model, repeated, chooses, stores] of [
+    ["gpt-6-luna", undefined, true, false], ["gpt-6.2-sol", true, true, true], ["gpt-5.6", undefined, true, false],
+    ["gpt-5.4-mini", true, false, false], ["gpt-4o", true, false, false],
+  ] as const) {
+    await ask(model, repeated);
+    assert.equal("prompt_cache_options" in body, chooses, model);
+    assert.equal("prompt_cache_breakpoint" in (body.input[0]?.content[0] ?? {}), stores, model);
+  }
+});
