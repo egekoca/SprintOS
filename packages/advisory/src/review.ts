@@ -49,8 +49,8 @@ type ReviewRequest = z.infer<typeof ReviewRequest>;
  * project so the whole pool can be ranked. The large one reads the few that
  * are left, where a wrong score changes who wins.
  */
-export const POOL_MODEL = "gpt-5.6-luna";
-export const FINALIST_MODEL = "gpt-5.6-sol";
+export const POOL_MODEL = "gpt-6-luna";
+export const FINALIST_MODEL = "gpt-6.2-sol";
 
 type SourceMode = "none" | "sample" | "deep";
 

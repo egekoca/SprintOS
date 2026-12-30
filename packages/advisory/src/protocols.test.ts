@@ -328,8 +328,8 @@ test("[G-18] the small model reads the pool, the large one reads the finalists, 
   env(t, { SPRINTOS_GITHUB_PUBLIC_TOKEN: undefined, SPRINTOS_REVIEW_STANDARD_SOURCE: "deep" });
   const pool = await review(t, { "pay.ts": honestCode }, honest, { kind: "standard" });
   const final = await review(t, { "pay.ts": honestCode }, honest);
-  assert.equal(pool.report.model, "gpt-5.6-luna");
+  assert.equal(pool.report.model, "gpt-6-luna");
   assert.equal(pool.evaluation.source_mode, "deep");
-  assert.equal(final.report.model, "gpt-5.6-sol");
+  assert.equal(final.report.model, "gpt-6.2-sol");
   assert.equal("model" in ReviewRequest.parse({ ...request, model: "something-expensive" }), false);
 });
