@@ -79,7 +79,7 @@ test("weights stay out of the prompt, returned scores match by id, and the hashe
   assert.equal(evaluation.weighted_score, 76.9);
   assert.equal(report.binding, false);
   assert.ok(verifyReportHash(report));
-  assert.deepEqual(usage, { inputTokens: 10, outputTokens: 18, cachedInputTokens: 2, reasoningTokens: 4 });
+  assert.deepEqual(usage, { inputTokens: 10, outputTokens: 18, cachedInputTokens: 2, cacheWriteTokens: 0, reasoningTokens: 4 });
 });
 
 test("an inaccessible link, a fabricated quote or a null score prevents a weighted total", async (t) => {

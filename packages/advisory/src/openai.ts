@@ -6,7 +6,7 @@ interface OpenAIResponseBody {
   usage?: {
     input_tokens?: number;
     output_tokens?: number;
-    input_tokens_details?: { cached_tokens?: number };
+    input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
     output_tokens_details?: { reasoning_tokens?: number };
   };
   error?: {
@@ -28,6 +28,8 @@ interface OpenAIResponseBody {
 export interface Usage {
   inputTokens: number;
   cachedInputTokens: number;
+  /** Billed at 1.25 times the input rate. */
+  cacheWriteTokens: number;
   outputTokens: number;
   reasoningTokens: number;
 }
@@ -41,6 +43,8 @@ export interface StructuredOutputRequest {
   maxOutputTokens: number;
   reasoningEffort?: "low" | "medium" | "high" | "xhigh";
   temperature?: number;
+  /** The same request will be sent again within minutes, so storing it once is cheaper than paying for it twice. */
+  repeated?: boolean;
   onUsage?: (usage: Usage) => void;
   signal?: AbortSignal;
 }
@@ -85,18 +89,24 @@ export async function requestStructuredJson(request: StructuredOutputRequest): P
     throw new Error("OPENAI_API_KEY is not configured.");
   }
 
+  // From GPT-5.6 on, the default stores every prompt and bills it at 1.25 times
+  // the input rate, whether or not anything ever reads it back. Older models
+  // reject the setting.
+  const choosesCache = /^gpt-(?:5\.[6-9]|[6-9])(?:\D|$)/.test(request.model);
+  const stored = choosesCache && request.repeated ? { prompt_cache_breakpoint: { mode: "explicit" } } : {};
   const payload = {
     model: request.model,
     instructions: request.instructions,
     input: [
       {
         role: "user",
-        content: [{ type: "input_text", text: request.input }],
+        content: [{ type: "input_text", text: request.input, ...stored }],
       },
     ],
     max_output_tokens: request.maxOutputTokens,
     reasoning: { effort: request.reasoningEffort ?? "medium" },
     store: false,
+    ...(choosesCache ? { prompt_cache_options: { mode: "explicit" } } : {}),
     text: { format: jsonSchemaTextFormat(request.name, request.schema) },
     ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
   };
@@ -143,6 +153,7 @@ export async function requestStructuredJson(request: StructuredOutputRequest): P
   const usage = {
     inputTokens: body.usage?.input_tokens ?? 0,
     cachedInputTokens: body.usage?.input_tokens_details?.cached_tokens ?? 0,
+    cacheWriteTokens: body.usage?.input_tokens_details?.cache_write_tokens ?? 0,
     outputTokens: body.usage?.output_tokens ?? 0,
     reasoningTokens: body.usage?.output_tokens_details?.reasoning_tokens ?? 0,
   };
