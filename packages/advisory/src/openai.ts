@@ -117,7 +117,9 @@ export async function requestStructuredJson(request: StructuredOutputRequest): P
 
   if (!response.ok) {
     // Upstream error bodies can quote a credential or a submitted prompt.
-    console.error(`[advisory] OpenAI request failed (HTTP ${response.status})`);
+    // Its error code cannot, and an empty account looks like a busy one without it.
+    const code = /^[a-z_]{1,60}$/.test(body?.error?.code ?? "") ? ` ${body?.error?.code}` : "";
+    console.error(`[advisory] OpenAI request failed (HTTP ${response.status}${code})`);
     if (response.status === 401 || response.status === 403) {
       throw new Error("The advisory service rejected this deployment's credentials.");
     }
