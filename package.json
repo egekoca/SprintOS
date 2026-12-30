@@ -22,6 +22,7 @@
     "contract:test": "cargo test --package sprintos-settlement",
     "contract:build": "stellar contract build",
     "format:check": "cargo fmt --all -- --check",
+    "review:pilot": "node --experimental-strip-types scripts/review-pilot.mts",
     "evidence:doc": "node --experimental-strip-types scripts/write-evidence-doc.mts"
   },
   "pnpm": {
