@@ -4,23 +4,23 @@ import { AdvisoryReport } from "../packages/schemas/src/report.ts";
 import { verifyReportHash } from "../packages/advisory/src/generate.ts";
 import { costOf } from "./review-prices.mts";
 
-const price = (model: string, input: number, output: number) => costOf(model, { inputTokens: input, outputTokens: output });
-
 const [count, second, pilot] = process.argv.slice(2);
 const projects = Number(count ?? 300);
 const deep = Number(second ?? Math.ceil(projects / 10));
 if (!Number.isSafeInteger(projects) || !Number.isSafeInteger(deep) || projects < 1 || deep < 0 || deep > projects) {
   throw new Error("Usage: pnpm review:pilot [submissions] [deep rechecks] [pilot.jsonl]");
 }
-// Tokens per project at the 80,000 character limit. Luna measured, Sol's input assumed equal to it.
-const luna = price("gpt-5.6-luna", 27_000, 1_071);
-const sol = price("gpt-5.6-sol", 27_000, 1_337);
+// Three readings of 80,000 characters: the first stores the prompt, two reuse it. Luna's tokens are the
+// average over 25 real projects on 2026-12-31. Sol's prompt and answer were measured with one reading.
+const threeTimes = (model: string, prompt: number, answer: number) =>
+  costOf(model, { inputTokens: 3 * prompt, cacheWriteTokens: prompt, cachedInputTokens: 2 * prompt, outputTokens: 3 * answer });
+const luna = threeTimes("gpt-6-luna", 21_641, 2_525);
+const sol = threeTimes("gpt-6.2-sol", 23_592, 920);
 const rows = [
   ["Sol reads everything", 0, sol * projects, 7 * projects],
   ["Luna reads the pool, Sol the finalists", luna * projects, sol * deep, 7 * (projects + deep)],
-  ["Same, and 20 projects near the cut read twice more", luna * (projects + 40), sol * deep, 7 * (projects + 40 + deep)],
 ] as const;
-console.log(`Planning for ${projects} projects, ${deep} rechecks. Estimated USD, one repo each, a GitHub token set, no retries or cache discounts.`);
+console.log(`Planning for ${projects} projects, ${deep} rechecks. Estimated USD, one repo each, a GitHub token set, three readings each, no retries.`);
 console.table(rows.map(([plan, first, last, github]) => ({
   plan, modelUSD: (first + last).toFixed(2), githubCalls: github,
 })));
@@ -43,7 +43,7 @@ if (pilot) {
     const key = `${report.model} / ${mode}`;
     const group = groups.get(key) ?? { reports: 0, criteria: 0, unknown: 0, labels: 0, error: 0, highMiss: 0, cost: 0 };
     group.reports++;
-    group.cost += price(report.model, usage?.inputTokens, usage?.outputTokens);
+    group.cost += costOf(report.model, usage ?? {});
     for (const item of report.criteria) {
       group.criteria++;
       if (item.verdict === "cannot_verify") {

@@ -64,21 +64,27 @@ Content-Type: application/json
 
 | API kind | Default model | Source mode | Files the model sees | Source text budget |
 | --- | --- | --- | ---: | ---: |
-| `standard` (default) | GPT-5.6 Luna | `deep` with a GitHub token, else `none` | 40 | 80,000 characters, up to 12,000 per file |
-| `deep` | GPT-5.6 Sol | `deep` | 40 | 80,000 characters, up to 12,000 per file |
+| `standard` (default) | GPT-6 Luna | `deep` with a GitHub token, else `none` | 60 | 80,000 characters, up to 12,000 per file |
+| `deep` | GPT-6.2 Sol | `deep` | 60 | 80,000 characters, up to 12,000 per file |
 
 Use `standard` to rank the whole pool and `deep` for the finalists. Both read the same
-code. The larger model costs about 25 times more per project, so it goes where a wrong
+code. The larger model costs about 13 times more per project, so it goes where a wrong
 score changes who wins.
 
-The budget is split between repositories. Contracts and entry points are read first, then
-tests. Source retrieval stops after 45 seconds. An unreadable tree can still yield a
+Each project is read three times and every criterion takes the reading with the middle
+score. A criterion that most readings could not verify stays unverified. The prompt is
+stored after the first reading, so the other two are billed at the cached rate.
+
+The budget is split between repositories. The README and package manifest come
+first. Contracts and services, screens, and tests then take turns, and files that mention what
+the criteria ask about go ahead of the rest. Settings, licences and generated files come last. Source retrieval stops after 45 seconds. An unreadable tree can still yield a
 metadata report. With a GitHub token, files arrive in batches of up to 40 per request, and
 the fixed risk checks read up to 200 files that the model never sees.
 
 `SPRINTOS_REVIEW_STANDARD_SOURCE` can be `none`, `sample` (4 files, 8,000 characters) or
 `deep`. `SPRINTOS_REVIEW_STANDARD_MODEL`, `SPRINTOS_REVIEW_DEEP_MODEL` and
-`SPRINTOS_REVIEW_STANDARD_EFFORT` (`low` or `medium`) change the routing of a deployment.
+`SPRINTOS_REVIEW_STANDARD_EFFORT` (`low` or `medium`), `SPRINTOS_REVIEW_STANDARD_READINGS` and
+`SPRINTOS_REVIEW_DEEP_READINGS` (1 to 5) change the routing of a deployment.
 The caller cannot override the model or raise the budget.
 
 ## Read a live response
@@ -97,11 +103,13 @@ The existing [AdvisoryReport](../packages/schemas/src/report.ts) remains under
     "source_mode": "deep",
     "source_coverage": "partial",
     "integrity": { "status": "flagged", "withheld_lines": 1, "hidden_characters": 0, "places": ["README.md"] },
-    "code_scan": { "files_scanned": 145, "files_listed": 162 }
+    "code_scan": { "files_scanned": 145, "files_listed": 162 },
+    "readings": { "count": 3, "scores": { "technical": [72, 78, 74] }, "widest_spread": 6 }
   },
   "usage": {
     "inputTokens": 5000,
     "cachedInputTokens": 0,
+    "cacheWriteTokens": 0,
     "outputTokens": 1200,
     "reasoningTokens": 300
   }
@@ -128,7 +136,9 @@ The existing [AdvisoryReport](../packages/schemas/src/report.ts) remains under
   ordered criteria including optional weights and evidence types. Keep the
   original request and response together on the partner side if needed for
   auditing. A hash alone does not authenticate the issuer.
-- `usage` is scoped to one provider response and can be null. Output already
+- `readings.scores` lists what each reading gave a criterion, `null` where it could not verify it.
+  `count` is below 3 when a later reading failed. Send a wide `widest_spread` to a judge.
+- `usage` adds up every reading and can be null. Cache writes are billed at 1.25 times the input rate. Output already
   includes reasoning tokens. Cached inputs are a subset of input tokens.
   Use provider billing to account for failed calls.
 - `integrity.status` is `clean`, `flagged` when text that tries to steer a review or

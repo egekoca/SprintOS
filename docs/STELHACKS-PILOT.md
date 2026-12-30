@@ -6,32 +6,50 @@ SprintOS bir projeyi tek istekte değerlendirir. [StelHacks istemcisi](https://g
 
 ## Bütçe
 
-Tüm havuzu Luna, finalistleri Sol okur. İkisi de projenin kodunu inceler. Tutarlar yalnızca model
-çağrılarını kapsar. `pnpm review:pilot 300 10` ile kendi sayılarınız için yeniden hesaplayın.
+Tüm havuzu GPT-6 Luna, finalistleri GPT-6.2 Sol okur. İkisi de projenin kodunu üç kez inceler ve kriter
+başına ortanca puan alınır. Tutarlar yalnızca model çağrılarını kapsar. `pnpm review:pilot 300 15` ile
+kendi sayılarınız için yeniden hesaplayın.
 
-| Senaryo | 100 + 10 | 200 + 10 | 300 + 10 | 300 + 30 |
+| Senaryo | 100 + 15 | 200 + 15 | 300 + 15 | 300 + 30 |
 | --- | ---: | ---: | ---: | ---: |
-| Her projeye Sol | $17,51 | $35,02 | $52,53 | $52,53 |
-| **Luna ile havuz, Sol ile finalistler** | **$2,42** | **$3,09** | **$3,76** | **$7,26** |
+| Her projeye Sol | $9,13 | $18,26 | $27,39 | $27,39 |
+| **Luna ile havuz, Sol ile finalistler** | **$2,06** | **$2,75** | **$3,45** | **$4,82** |
 
-- 30 Aralık 2026'da dört gerçek hackathon projesinde, 60.000 karakter sınırıyla ölçüldü. Luna 12 okumada
-  proje başına ortalama $0,0057, Sol 4 okumada $0,142 tuttu.
-- Sınır sonradan 80.000 karaktere çıktı. Luna bu ayarda iki okumada ortalama $0,0067 tuttu. Sol için
-  tablodaki $0,175 **tahmindir**, bu ayarda ölçülmedi.
-- [Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) için bir milyon giriş / çıkış tokenı
-  $0,20 / $1,20. [Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) için $5 / $30.
-  Fiyatları her etkinlikten önce kontrol edin.
-- GitHub anahtarıyla proje başına ortalama 6 ile 7 istek gerekti. 300 proje saatlik 5.000 sınırına sığar.
+- 31 Aralık 2026'da 25 gerçek projede ölçüldü. Luna üç okumayla proje başına $0,0069 tuttu.
+- Sol tek okumayla 15 projede ortalama $0,056 tuttu. Üç okuma için tablodaki $0,091 **hesaptır**.
+- İlk okuma istemi OpenAI önbelleğine yazar, sonraki ikisi onu indirimli okur. OpenAI önbelleğe yazmayı
+  %25 zamlı faturalar. Tek okumada bu yüzden kapatılır.
+- [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) için bir milyon giriş / çıkış tokenı
+  $0,10 / $0,50. [Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) için $2 / $10.
+  Fiyatları ve yeni modelleri her etkinlikten önce kontrol edin.
 - **Etkinlikten önce OpenAI bakiyesini kontrol edin.** Bakiye biterse bütün incelemeler 503 döner.
 
-## Tutarlılık
+## Yöntem nasıl seçildi
 
-Aynı projeyi Luna'ya üç kez okuttuğumuzda ağırlıklı puan bir projede 2, bir projede 4 puan oynadı.
-Diğer ikisinde fark 15 ve 24 puandı. Bu iki projede README veya ana dosya kesilmişti. Sınırlar bunun
-üzerine artırıldı, ama yeni ayarın oynaklığı henüz ölçülmedi.
+Ağustos 2024'te sonuçlanan herkese açık bir Stellar yarışmasından 25 proje, yarışma bittiği andaki kodlarıyla
+okutuldu. Jürinin seçtiği üç kazanan bu projelerin içindeydi, modele söylenmedi.
 
-Tek Luna okumasıyla kimseyi elemeyin. Sınırın iki yanındaki yaklaşık 20 projeyi iki kez daha okutup
-kriter başına ortanca puanı alın. Bu yaklaşık $0,27 ekler.
+| Yöntem | Doğrulanamayan kriter | Yarışma birincisinin sırası | 25 projenin maliyeti |
+| --- | ---: | ---: | ---: |
+| Eski dosya sırası, GPT-6 Luna, 5 okuma | %25 | 11 | $0,23 |
+| Eski dosya sırası, GPT-5.6 Luna, 3 okuma | %19 | 13 | $0,27 |
+| Eski dosya sırası, GPT-6.1 Terra, 1 okuma | %45 | 8 | $0,66 |
+| Eski dosya sırası, GPT-6.2 Sol, 1 okuma | %21 | 8 | $1,26 |
+| **Yeni dosya sırası, GPT-6 Luna, 3 okuma** | **%8** | **4** | **$0,17** |
+| Yeni sıra, üç kat fazla kod, GPT-6 Luna, 3 okuma | %10 | 9 | $0,25 |
+
+- **En büyük kazanç modelden değil, doğru dosyaları okutmaktan geldi.** Eski sıra lisans ve ayar dosyalarını
+  satın alma ekranından önce okuyordu.
+- Yeni yöntem baştan ikinci kez çalıştırıldı. İki çalıştırmanın ilk 10'u aynıydı. Toplam puan ortalama 3,8,
+  en çok 18 oynadı.
+- Sol, Luna'nın ilk 15'ini okudu. Sol'un ilk dördü Luna'nın ilk 8'indeydi, beşincisi 13. sıradaydı.
+  **Bu yüzden Sol'a 10 değil en az 15 proje gönderin.**
+- Üç kazanan da Luna'nın ilk 15'indeydi. Sol birinciyi 4., diğer ikisini 10. ve 11. sıraya koydu. Jüri koddan
+  başka şeylere de baktığı için aynı ilk 3 beklenmemeli.
+- Sol'da üçüncü ile dördüncü arasında 0,7 puan vardı. İlk 3'ü puan farkına göre değil, ilk 5'in
+  raporlarını jüriye okutarak seçin.
+- 25 proje küçük bir örnektir ve üç kazanan zayıf bir cevap anahtarıdır. Dosya sırası bu projelere bakılarak
+  düzeltildi, yani sonuç başka etkinliklerde daha düşük çıkabilir.
 
 - [OpenAI Batch](https://developers.openai.com/api/docs/guides/batch) uygun asenkron işler için %50 indirim ve 24 saatlik işlem penceresi sunuyor. Bu seçenek mevcut senkron API'ye dahil edilmedi. Ertesi gün sonuçlanabilecek etkinliklerde, dosya saklama ve silme koşulları platformla netleştikten sonra düşünülebilir.
 
@@ -59,7 +77,7 @@ SPRINTOS_REDIS_REST_URL=
 SPRINTOS_REDIS_REST_TOKEN=
 ```
 
-1. GitHub için yalnızca herkese açık depoları okuyabilen ayrı bir `SPRINTOS_GITHUB_PUBLIC_TOKEN` tanımlayın. [GitHub REST kotaları](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) kimliksiz erişimde IP başına saatte 60, standart kullanıcı doğrulamasında saatte 5.000 istektir. İkincil limitler ve aynı hesaptaki diğer çağrılar kullanılabilir kapasiteyi azaltabilir. Anahtar varsa dosyalar toplu okunur ve havuz aşaması kodu da görür. Anahtar yoksa havuz yalnızca README ve üstveriyi okur, derin inceleme bir repo için 43 isteğe kadar çıkar. Birden çok GitHub bağlantısı bu hesabı değiştirir.
+1. GitHub için yalnızca herkese açık depoları okuyabilen ayrı bir `SPRINTOS_GITHUB_PUBLIC_TOKEN` tanımlayın. [GitHub REST kotaları](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) kimliksiz erişimde IP başına saatte 60, standart kullanıcı doğrulamasında saatte 5.000 istektir. İkincil limitler ve aynı hesaptaki diğer çağrılar kullanılabilir kapasiteyi azaltabilir. Anahtar varsa dosyalar toplu okunur ve havuz aşaması kodu da görür. Anahtar yoksa havuz yalnızca README ve üstveriyi okur, derin inceleme bir repo için 63 isteğe kadar çıkar. Birden çok GitHub bağlantısı bu hesabı değiştirir.
 2. Birden çok sunucuda aynı [Redis REST](https://upstash.com/docs/redis/features/restapi) hizmetini `SPRINTOS_REDIS_REST_URL` ve `SPRINTOS_REDIS_REST_TOKEN` ile ayarlayın. İkisi de boşsa limitler her süreç için ayrıdır. Örneğin bir saatlik 330 çağrılık pilotta, tekrar payı dahil 400 istek/saat kapasiteli bir anahtar planlayın. Varsayılan 20 istek/saat. Sağlayıcı harcama ve hız limitlerini ayrıca kontrol edin.
 3. Aynı sürümü değerlendirmek için mümkünse depo kökünü `https://github.com/owner/repo/tree/<commit-sha>` biçiminde gönderin. Dal adı değişebilir. Model sürümünü, `evaluation.rubric_hash`, rapor hash'ini ve gerçek kullanım bilgisini platformda kayıt altına alın. İstek başına bir rapor döner. Ağ kopması sonrası tekrar çağrı ek maliyet oluşturabilir.
 4. **StelHacks istemci değişikliği** İstemci bugün kendi ağırlıklı puanını üretirken bütün sayısal kriterleri kullanıyor. `cannot_verify` satırlarında sayısal değer 0'dır ve "yapılmamış" anlamına gelmez. Sıralamadan önce bu kayıtları ayırın. Herhangi bir eksikte SprintOS'un `evaluation.weighted_score` alanı boş kalır. Mevcut istemcinin bu alanı okumadığına dikkat edin. Ağırlıkları iki kez uygulamayın. `evidence_type` ve `weight_bps` ile ilgili ayrıntılar [API belgesinde](REVIEW-API.md).
