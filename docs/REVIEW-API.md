@@ -62,22 +62,24 @@ Content-Type: application/json
 
 ## Choose how much to read
 
-| API kind | Source mode | Additional GitHub file attempts across all repos | Source text budget |
-| --- | --- | ---: | ---: |
-| `standard` (default) | `none` | 0 | Metadata and README only for repo roots |
-| `standard` with server sampling enabled | `sample` | 4 | 8,000 characters, up to 2,000 per file |
-| `deep` | `deep` | 40 | 60,000 characters, up to 6,000 per file |
+| API kind | Default model | Source mode | Files the model sees | Source text budget |
+| --- | --- | --- | ---: | ---: |
+| `standard` (default) | GPT-5.6 Luna | `deep` with a GitHub token, else `none` | 40 | 80,000 characters, up to 12,000 per file |
+| `deep` | GPT-5.6 Sol | `deep` | 40 | 80,000 characters, up to 12,000 per file |
 
-Source limits exclude path labels, truncation markers and metadata. The service
-splits the budget between repositories. Sampling prioritizes implementation,
-a test and a manifest. Deep review prioritizes contracts and entry points, then
-tests. Source retrieval stops starting new files after 45 seconds including
-metadata retrieval. An unreadable tree can still yield a metadata report.
+Use `standard` to rank the whole pool and `deep` for the finalists. Both read the same
+code. The larger model costs about 25 times more per project, so it goes where a wrong
+score changes who wins.
 
-Set `SPRINTOS_REVIEW_STANDARD_SOURCE=sample` on a pilot deployment to enable
-sampling. Set `SPRINTOS_REVIEW_STANDARD_MODEL` and `SPRINTOS_REVIEW_DEEP_MODEL`
-to route the two kinds separately. Both default to the existing advisory model.
-The caller cannot override the deployment's model or raise the budget.
+The budget is split between repositories. Contracts and entry points are read first, then
+tests. Source retrieval stops after 45 seconds. An unreadable tree can still yield a
+metadata report. With a GitHub token, files arrive in batches of up to 40 per request, and
+the fixed risk checks read up to 200 files that the model never sees.
+
+`SPRINTOS_REVIEW_STANDARD_SOURCE` can be `none`, `sample` (4 files, 8,000 characters) or
+`deep`. `SPRINTOS_REVIEW_STANDARD_MODEL`, `SPRINTOS_REVIEW_DEEP_MODEL` and
+`SPRINTOS_REVIEW_STANDARD_EFFORT` (`low` or `medium`) change the routing of a deployment.
+The caller cannot override the model or raise the budget.
 
 ## Read a live response
 
@@ -93,7 +95,9 @@ The existing [AdvisoryReport](../packages/schemas/src/report.ts) remains under
     "low_confidence": ["technical"],
     "unreadable_sources": 0,
     "source_mode": "deep",
-    "source_coverage": "partial"
+    "source_coverage": "partial",
+    "integrity": { "status": "flagged", "withheld_lines": 1, "hidden_characters": 0, "places": ["README.md"] },
+    "code_scan": { "files_scanned": 145, "files_listed": 162 }
   },
   "usage": {
     "inputTokens": 5000,
@@ -111,8 +115,8 @@ The existing [AdvisoryReport](../packages/schemas/src/report.ts) remains under
 - Scores 0–24 indicate contradictory evidence, 25–79 partial delivery and 80–100
   complete delivery. Missing proof, an unsupported quote or the wrong source type
   produces `cannot_verify`, low confidence and no citation. **Exclude these rows
-  from ranking.** The v1 integer score of 50 on these rows is a compatibility
-  placeholder. A consumer that sums all scores must check the verdict first.
+  from ranking.** The integer score of 0 on these rows is a
+  placeholder, chosen so that hiding evidence never beats showing it. A consumer that sums all scores must check the verdict first.
 - `evaluation.weighted_score` is the sum of criterion score × weight divided by
   10,000. It is null if weights are absent or any criterion is unverifiable.
   StelHacks already weights on its own scale. Apply weights once.
@@ -127,10 +131,18 @@ The existing [AdvisoryReport](../packages/schemas/src/report.ts) remains under
 - `usage` is scoped to one provider response and can be null. Output already
   includes reasoning tokens. Cached inputs are a subset of input tokens.
   Use provider billing to account for failed calls.
+- `integrity.status` is `clean`, `flagged` when text that tries to steer a review or
+  hidden characters were removed before the model read them, or `compromised` when the
+  answer failed its control question. A compromised report has every score withheld.
+  Send it to a judge. The same warning opens `report.missing_information`.
 - `source_coverage` is `not_requested`, `unavailable`, `partial` or `full`.
   If no repository files were opened, `report.security` is absent.
 
 ## Source risk notes
+
+Findings that start with "Automatic check." come from fixed rules and not from the model,
+which cannot remove them. The rules behind both are in the
+[security protocols (Türkçe)](REVIEW-SECURITY-PROTOCOLS.md).
 
 When files are read, security notes sit beside the rubric. Findings must name a
 path that was read. The score calculation ignores findings.

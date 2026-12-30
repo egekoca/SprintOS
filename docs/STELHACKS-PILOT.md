@@ -1,23 +1,38 @@
 # StelHacks için 200–300 proje değerlendirme pilotu
 
-**Öneri** Her projede aynı ölçütlerle kısa bir kod okuması yapın. Ardından ikinci tur kapasitesini sınırdaki projeler, eksik kanıtlar ve rastgele kalite kontrolü arasında paylaşın. Jüri tüm raporları görebilmeli ve her projeyi yeniden incelemeye alabilmeli.
+**Öneri** Her projenin kodunu aynı ölçütlerle küçük modele okutun. Ardından ikinci tur kapasitesini sınırdaki projeler, eksik kanıtlar ve rastgele kalite kontrolü arasında paylaşın. Jüri tüm raporları görebilmeli ve her projeyi yeniden incelemeye alabilmeli.
 
 SprintOS bir projeyi tek istekte değerlendirir. [StelHacks istemcisi](https://github.com/emirykl/StelHacks/blob/63d4406953219aa81ad3b870e2213cd0673edc42/backend/reviewer/src/sprintos.ts) beş işi paralel yürütür, proje notlarını ve etkinliğin kriterlerini gönderir. [Ağırlık hesabı](https://github.com/emirykl/StelHacks/blob/63d4406953219aa81ad3b870e2213cd0673edc42/backend/reviewer/src/schema.ts) istemcide yapılır. Bu tasarımda proje kuyruğu ve kalıcı raporlar platformda kalır. SprintOS seçim, ödül veya ödeme kararı vermez.
 
 ## Bütçe
 
-22 Aralık 2026 için planlama örneği. Her proje için bir GitHub deposu, ikinci tur için proje sayısının %10'u varsayıldı. Tutarlar yalnızca model çağrılarını kapsar.
+Tüm havuzu Luna, finalistleri Sol okur. İkisi de projenin kodunu inceler. Tutarlar yalnızca model
+çağrılarını kapsar. `pnpm review:pilot 300 10` ile kendi sayılarınız için yeniden hesaplayın.
 
-| Senaryo | 200 + 20 | 250 + 25 | 300 + 30 | 300 projede en çok GitHub isteği |
+| Senaryo | 100 + 10 | 200 + 10 | 300 + 10 | 300 + 30 |
 | --- | ---: | ---: | ---: | ---: |
-| Her projede tek derin inceleme | $25,52 | $31,91 | $38,29 | 12.900 |
-| Her iki turda GPT-5.6, ilk turda üstveri | $10,37 | $12,97 | $15,56 | 1.890 |
-| GPT-5.4 mini ile üstveri, ardından GPT-5.6 | $3,73 | $4,66 | $5,59 | 1.890 |
-| **GPT-5.4 mini ile kod örneği, ardından GPT-5.6** | **$4,38** | **$5,48** | **$6,57** | **3.390** |
+| Her projeye Sol | $17,51 | $35,02 | $52,53 | $52,53 |
+| **Luna ile havuz, Sol ile finalistler** | **$2,42** | **$3,09** | **$3,76** | **$7,26** |
 
-- [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) için bir milyon giriş / çıkış tokenı $0,75 / $4,50. [GPT-5.6 Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) için $5 / $30. Fiyatları her etkinlikten önce kontrol edin.
-- Eski Beaver402 denemesindeki **tek** projenin üstveri okuması 1.970 / 975, derin okuması 19.794 / 955 token kullanmıştı. Yeni kod örnekleme senaryosu için **varsayım** 5.000 / 1.200 token. Yeni istem, model ve gerçek kriter sayısı bu değerleri değiştirecek. Önbellek indirimi, tekrarlar, depolama, ağ ve jüri emeği hesaba katılmadı. Tablodaki rakamlar harcama sınırı veya performans ölçümü değildir.
-- Örneğin 300 proje ve 30 ikinci tur için örneklemeli tutar 300 × $0,00915 + 30 × $0,12762. 30 ilave derin inceleme yaklaşık $3,83 ekler. Planı `pnpm review:pilot 300 30` ile yeniden hesaplayın.
+- 30 Aralık 2026'da dört gerçek hackathon projesinde, 60.000 karakter sınırıyla ölçüldü. Luna 12 okumada
+  proje başına ortalama $0,0057, Sol 4 okumada $0,142 tuttu.
+- Sınır sonradan 80.000 karaktere çıktı. Luna bu ayarda iki okumada ortalama $0,0067 tuttu. Sol için
+  tablodaki $0,175 **tahmindir**, bu ayarda ölçülmedi.
+- [Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) için bir milyon giriş / çıkış tokenı
+  $0,20 / $1,20. [Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) için $5 / $30.
+  Fiyatları her etkinlikten önce kontrol edin.
+- GitHub anahtarıyla proje başına ortalama 6 ile 7 istek gerekti. 300 proje saatlik 5.000 sınırına sığar.
+- **Etkinlikten önce OpenAI bakiyesini kontrol edin.** Bakiye biterse bütün incelemeler 503 döner.
+
+## Tutarlılık
+
+Aynı projeyi Luna'ya üç kez okuttuğumuzda ağırlıklı puan bir projede 2, bir projede 4 puan oynadı.
+Diğer ikisinde fark 15 ve 24 puandı. Bu iki projede README veya ana dosya kesilmişti. Sınırlar bunun
+üzerine artırıldı, ama yeni ayarın oynaklığı henüz ölçülmedi.
+
+Tek Luna okumasıyla kimseyi elemeyin. Sınırın iki yanındaki yaklaşık 20 projeyi iki kez daha okutup
+kriter başına ortanca puanı alın. Bu yaklaşık $0,27 ekler.
+
 - [OpenAI Batch](https://developers.openai.com/api/docs/guides/batch) uygun asenkron işler için %50 indirim ve 24 saatlik işlem penceresi sunuyor. Bu seçenek mevcut senkron API'ye dahil edilmedi. Ertesi gün sonuçlanabilecek etkinliklerde, dosya saklama ve silme koşulları platformla netleştikten sonra düşünülebilir.
 
 ## Örnek kriterler
@@ -36,18 +51,18 @@ Organizatör her kategorinin kriterlerini, beklediği kanıt türünü ve ağır
 
 ## Pilot ayarları
 
-Aşağıdaki ayarları önce ayrı bir test dağıtımında deneyin. Model ve örnekleme ayarları dağıtımın bütün Review API anahtarlarına uygulanır. Mevcut varsayılanlar otomatik değiştirilmedi.
+Aşağıdaki ayarları önce ayrı bir test dağıtımında deneyin. Model ve örnekleme ayarları dağıtımın bütün Review API anahtarlarına uygulanır. Modeller için bir şey yazmak gerekmez, varsayılanlar Luna ve Sol'dur.
 
 ```dotenv
-SPRINTOS_REVIEW_STANDARD_MODEL=gpt-5.4-mini
-SPRINTOS_REVIEW_STANDARD_SOURCE=sample
-SPRINTOS_REVIEW_DEEP_MODEL=gpt-5.6
+SPRINTOS_GITHUB_PUBLIC_TOKEN=
+SPRINTOS_REDIS_REST_URL=
+SPRINTOS_REDIS_REST_TOKEN=
 ```
 
-1. GitHub için yalnızca herkese açık depoları okuyabilen ayrı bir `SPRINTOS_GITHUB_PUBLIC_TOKEN` tanımlayın. [GitHub REST kotaları](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) kimliksiz erişimde IP başına saatte 60, standart kullanıcı doğrulamasında saatte 5.000 istektir. İkincil limitler ve aynı hesaptaki diğer çağrılar kullanılabilir kapasiteyi azaltabilir. İstek sayısı bir repo için üstveride 2, örneklemede en fazla 7, derin incelemede en fazla 43. Birden çok GitHub bağlantısı bu hesabı değiştirir.
+1. GitHub için yalnızca herkese açık depoları okuyabilen ayrı bir `SPRINTOS_GITHUB_PUBLIC_TOKEN` tanımlayın. [GitHub REST kotaları](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) kimliksiz erişimde IP başına saatte 60, standart kullanıcı doğrulamasında saatte 5.000 istektir. İkincil limitler ve aynı hesaptaki diğer çağrılar kullanılabilir kapasiteyi azaltabilir. Anahtar varsa dosyalar toplu okunur ve havuz aşaması kodu da görür. Anahtar yoksa havuz yalnızca README ve üstveriyi okur, derin inceleme bir repo için 43 isteğe kadar çıkar. Birden çok GitHub bağlantısı bu hesabı değiştirir.
 2. Birden çok sunucuda aynı [Redis REST](https://upstash.com/docs/redis/features/restapi) hizmetini `SPRINTOS_REDIS_REST_URL` ve `SPRINTOS_REDIS_REST_TOKEN` ile ayarlayın. İkisi de boşsa limitler her süreç için ayrıdır. Örneğin bir saatlik 330 çağrılık pilotta, tekrar payı dahil 400 istek/saat kapasiteli bir anahtar planlayın. Varsayılan 20 istek/saat. Sağlayıcı harcama ve hız limitlerini ayrıca kontrol edin.
 3. Aynı sürümü değerlendirmek için mümkünse depo kökünü `https://github.com/owner/repo/tree/<commit-sha>` biçiminde gönderin. Dal adı değişebilir. Model sürümünü, `evaluation.rubric_hash`, rapor hash'ini ve gerçek kullanım bilgisini platformda kayıt altına alın. İstek başına bir rapor döner. Ağ kopması sonrası tekrar çağrı ek maliyet oluşturabilir.
-4. **StelHacks istemci değişikliği** İstemci bugün kendi ağırlıklı puanını üretirken bütün sayısal kriterleri kullanıyor. `cannot_verify` için v1 uyumluluk değeri 50'dir. Sıralamadan önce bu kayıtları ayırın. Herhangi bir eksikte SprintOS'un `evaluation.weighted_score` alanı boş kalır. Mevcut istemcinin bu alanı okumadığına dikkat edin. Ağırlıkları iki kez uygulamayın. `evidence_type` ve `weight_bps` ile ilgili ayrıntılar [API belgesinde](REVIEW-API.md).
+4. **StelHacks istemci değişikliği** İstemci bugün kendi ağırlıklı puanını üretirken bütün sayısal kriterleri kullanıyor. `cannot_verify` satırlarında sayısal değer 0'dır ve "yapılmamış" anlamına gelmez. Sıralamadan önce bu kayıtları ayırın. Herhangi bir eksikte SprintOS'un `evaluation.weighted_score` alanı boş kalır. Mevcut istemcinin bu alanı okumadığına dikkat edin. Ağırlıkları iki kez uygulamayın. `evidence_type` ve `weight_bps` ile ilgili ayrıntılar [API belgesinde](REVIEW-API.md).
 5. Örnek bir ikinci turda 30 yerin 15'ini karar sınırındaki projelere, 10'unu düşük güven veya eksik kanıta, 5'ini kategori bazlı rastgele kontrole ayırın. Kalan belirsiz projeleri insan incelemesine alın. Erişilemeyen demo veya video için jüriye özgün bağlantıyı gösterin. Otomatik eleme yapmayın.
 
 ## Kaliteyi ölçme
