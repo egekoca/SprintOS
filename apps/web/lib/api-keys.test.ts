@@ -10,10 +10,10 @@ import { store, type ApiKeyUsage } from "./store.ts";
  * not where it lands.
  */
 async function withStubbedUsageStore(written: ApiKeyUsage[], run: () => Promise<void>): Promise<void> {
-  const readBack = store.listApiKeyUsage;
+  const readBack = store.getApiKeyUsage;
   const writeOut = store.putApiKeyUsage;
 
-  store.listApiKeyUsage = async (keyHash) => written.filter((one) => one.key_hash === keyHash);
+  store.getApiKeyUsage = async (keyHash, day) => written.findLast((one) => one.key_hash === keyHash && one.day === day) ?? null;
   store.putApiKeyUsage = async (usage) => {
     written.push(usage);
   };
@@ -21,7 +21,7 @@ async function withStubbedUsageStore(written: ApiKeyUsage[], run: () => Promise<
   try {
     await run();
   } finally {
-    store.listApiKeyUsage = readBack;
+    store.getApiKeyUsage = readBack;
     store.putApiKeyUsage = writeOut;
   }
 }
@@ -99,9 +99,9 @@ test("a second call the same day adds to the day rather than replacing it", asyn
 });
 
 test("a store that will not take the row loses the row, not the review", async () => {
-  const original = store.listApiKeyUsage;
+  const original = store.getApiKeyUsage;
 
-  store.listApiKeyUsage = async () => {
+  store.getApiKeyUsage = async () => {
     throw new Error("the store is down");
   };
 
@@ -109,6 +109,14 @@ test("a store that will not take the row loses the row, not the review", async (
     /* Reporting is not the product: this must resolve, not throw. */
     await recordApiKeyCall("d".repeat(64), "report", "deep");
   } finally {
-    store.listApiKeyUsage = original;
+    store.getApiKeyUsage = original;
   }
+});
+
+test("five concurrent workers each increment the same day's usage", async () => {
+  const written: ApiKeyUsage[] = [];
+  await withStubbedUsageStore(written, async () => {
+    await Promise.all(Array.from({ length: 5 }, () => recordApiKeyCall("a".repeat(64), "report", "standard")));
+  });
+  assert.equal(written.at(-1)?.reports, 5);
 });

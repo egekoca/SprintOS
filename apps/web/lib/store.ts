@@ -251,6 +251,7 @@ export interface DocumentStore {
   /** Every key this deployment has issued. Admin-only: the hashes are not secrets, but the list of partners is. */
   listApiKeys(): Promise<ApiKeyRecord[]>;
   putApiKeyUsage(usage: ApiKeyUsage): Promise<void>;
+  getApiKeyUsage(keyHash: string, day: string): Promise<ApiKeyUsage | null>;
   listApiKeyUsage(keyHash: string): Promise<ApiKeyUsage[]>;
   /**
    * Every engagement that has a settlement log, for the one-off backfill that
@@ -374,6 +375,7 @@ export const fileStore: DocumentStore = {
   async putApiKeyUsage(usage) {
     await writeFileDoc(usageKey(usage.key_hash, usage.day), usage);
   },
+  getApiKeyUsage: (keyHash, day) => readFileDoc(usageKey(keyHash, day), ApiKeyUsage),
   listApiKeyUsage: (keyHash) => readFileDir(usagePrefix(keyHash), ApiKeyUsage),
 };
 
@@ -494,6 +496,7 @@ export const blobStore: DocumentStore = {
   async putApiKeyUsage(usage) {
     await writeBlobDoc(usageKey(usage.key_hash, usage.day), usage);
   },
+  getApiKeyUsage: (keyHash, day) => readBlobDoc(usageKey(keyHash, day), ApiKeyUsage),
   listApiKeyUsage: (keyHash) => readBlobDir(usagePrefix(keyHash), ApiKeyUsage),
 };
 
