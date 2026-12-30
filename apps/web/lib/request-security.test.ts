@@ -80,3 +80,11 @@ test("requestClientKey", async (t) => {
     assert.equal(requestClientKey(req("https://x.test")), "local");
   });
 });
+
+test("bounded JSON counts UTF-8 bytes without relying on a declared length", async () => {
+  const { readBoundedJson } = await import("./request-security.ts");
+  const body = JSON.stringify("ü");
+  const request = () => new Request("https://example.test", { method: "POST", body });
+  assert.deepEqual(await readBoundedJson(request(), 3), { tooLarge: true });
+  assert.deepEqual(await readBoundedJson(request(), 4), { tooLarge: false, body: "ü" });
+});
