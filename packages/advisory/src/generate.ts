@@ -11,11 +11,13 @@ import {
   sha256Prefixed,
 } from "@sprintos/schemas";
 import { fetchAllEvidence, GitHubUnavailableError, parseGitHubUrl, type FetchedEvidence } from "./fetch.ts";
+import { screen } from "./guard.ts";
 import { redact } from "./redact.ts";
+import { scanForRisk } from "./risk.ts";
 import { buildUserPrompt, SECURITY_PROMPT, SYSTEM_PROMPT } from "./prompt.ts";
-import { type Draft, normalizeCriterionId, parseReport, validateDraft } from "./validate.ts";
+import { type Draft, type DraftSecurityFinding, normalizeCriterionId, parseReport, validateDraft } from "./validate.ts";
 import { requestStructuredJson } from "./openai.ts";
-import { fetchRepositorySource, renderRepositorySource, type RepositorySource } from "./source.ts";
+import { fetchRepositorySource, MAX_TOTAL_CHARS, renderRepositorySource, type RepositorySource } from "./source.ts";
 
 export const DEFAULT_MODEL = process.env.OPENAI_MODEL?.trim() || "gpt-5.6";
 
@@ -213,6 +215,24 @@ export class AdvisoryUnavailableError extends Error {
   }
 }
 
+/** Where untrusted text tried to steer the review, and how much of it was removed before the model. */
+export interface Screening {
+  withheld: number;
+  hidden: number;
+  places: string[];
+}
+
+/** Screen one piece of untrusted text and remember where something was found. */
+export function screened(text: string, place: string, record: Screening): string {
+  const result = screen(text);
+  if (result.withheld || result.hidden) {
+    record.withheld += result.withheld;
+    record.hidden += result.hidden;
+    if (!record.places.includes(place)) record.places.push(place);
+  }
+  return result.text;
+}
+
 /** One shared source budget per submission, including failed file requests. */
 export async function prepareEvidence(options: GenerateOptions, strict = false) {
   const deadline = Date.now() + 45_000;
@@ -220,7 +240,10 @@ export async function prepareEvidence(options: GenerateOptions, strict = false) 
     ? await options.fetcher(options.evidence)
     : await fetchAllEvidence(options.evidence.links, strict);
   const paths = new Set<string>();
-  const sourceFiles = new Map<FetchedEvidence, RepositorySource["files"]>();
+  const sources = new Map<FetchedEvidence, RepositorySource>();
+  const screening: Screening = { withheld: 0, hidden: 0, places: [] };
+  const risks: DraftSecurityFinding[] = [];
+  const scan = { files: 0, listed: 0 };
   let readFully = true;
   const sample = options.sampleSource === true;
   if (options.deepSource || sample) {
@@ -235,16 +258,24 @@ export async function prepareEvidence(options: GenerateOptions, strict = false) 
         const source = options.sourceFetcher
           ? await options.sourceFetcher(target.owner, target.repo)
           : await fetchRepositorySource(target.owner, target.repo, entry.ref,
-              Math.floor((sample ? 8_000 : 60_000) / repos.length),
+              Math.floor((sample ? 8_000 : MAX_TOTAL_CHARS) / repos.length),
               Math.floor((sample ? 4 : 40) / repos.length), deadline, sample);
         if (!source.files.length || source.partial || source.treeTruncated || source.omitted.length) readFully = false;
+        // Before redaction, so a committed key is still recognised. No value is copied into a finding.
+        const scanned = source.scanned ?? source.files;
+        risks.push(...scanForRisk(scanned, source.tree));
+        scan.files += scanned.length;
+        scan.listed += source.tree?.length ?? scanned.length;
         if (source.files.length) {
-          sourceFiles.set(entry, source.files);
-          for (const file of source.files) {
+          sources.set(entry, source);
+          source.files.forEach((file, i) => {
+            // A file name is the entrant's text too.
+            if (screened(file.path, `file name ${i + 1}`, screening) !== file.path) file.path = `renamed-file-${i + 1}`;
             paths.add(file.path);
-            file.content = redact(file.content);
-          }
-          entry.content += `\n\n${renderRepositorySource(source)}`;
+            file.content = screened(redact(file.content), file.path.slice(0, 120), screening);
+          });
+          // The Review API sends each file in a field of its own. Headings inside one text can be forged.
+          if (!strict) entry.content += `\n\n${renderRepositorySource(source)}`;
         }
       } catch (err) {
         if (strict && err instanceof GitHubUnavailableError) throw err;
@@ -252,8 +283,9 @@ export async function prepareEvidence(options: GenerateOptions, strict = false) 
       }
     }
   }
-  for (const item of fetched) item.content = redact(item.content);
-  return { fetched, paths, readFully, sourceFiles };
+  // Covers the README, page text, descriptions and file names. Source files were already screened above.
+  for (const item of fetched) item.content = screened(redact(item.content), item.url, screening);
+  return { fetched, paths, readFully, sources, screening, risks, scan };
 }
 
 /**
@@ -276,7 +308,7 @@ export async function generateReport(options: GenerateOptions): Promise<Advisory
     );
   }
 
-  const { fetched, paths, readFully } = await prepareEvidence(options);
+  const { fetched, paths, readFully, risks } = await prepareEvidence(options);
   const sourceRead = paths.size > 0;
 
   const criteriaCount = criteria.criteria.length;
@@ -326,9 +358,12 @@ export async function generateReport(options: GenerateOptions): Promise<Advisory
     evidence,
     fetched,
     model,
-    ...(sourceRead ? { security: securityOf(draft, readFully, paths) } : {}),
+    ...(sourceRead ? { security: securityOf(draft, readFully, paths, risks) } : {}),
   });
 }
+
+/** The report schema's own cap on findings. */
+const MAX_FINDINGS = 20;
 
 interface AssembleInput {
   draft: Draft;
@@ -351,7 +386,9 @@ interface AssembleInput {
  * whole report keeps one stray note from throwing away a sound assessment of
  * the rubric, which is the part a judge is waiting on.
  */
-export function securityOf(draft: Draft, readFully: boolean, paths?: ReadonlySet<string>): SecurityReview {
+export function securityOf(
+  draft: Draft, readFully: boolean, paths?: ReadonlySet<string>, risks: readonly DraftSecurityFinding[] = [],
+): SecurityReview {
   const findings = (draft.security_findings ?? [])
     .filter((finding) => finding.path.trim().length > 0 && (!paths || paths.has(finding.path.trim())))
     .map((finding) => ({
@@ -362,7 +399,11 @@ export function securityOf(draft: Draft, readFully: boolean, paths?: ReadonlySet
     }))
     .filter((finding) => finding.detail.length > 0);
 
-  return { source_reviewed: true, read_fully: readFully, findings };
+  // The fixed checks come first and are never dropped for the model's. It has no say in what they found.
+  const fixed = risks.map((finding) => ({
+    ...finding, path: finding.path.slice(0, 300), detail: `Automatic check. ${finding.detail}`,
+  }));
+  return { source_reviewed: true, read_fully: readFully, findings: [...fixed, ...findings].slice(0, MAX_FINDINGS) };
 }
 
 /**

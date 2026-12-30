@@ -24,7 +24,7 @@ const fetcher = async () => [{ ...evidence }, { ...demo, public: true, fetched: 
 
 function credentials(t: TestContext) {
   const env = { ...process.env };
-  delete process.env.SPRINTOS_REVIEW_STANDARD_SOURCE;
+  process.env.SPRINTOS_REVIEW_STANDARD_SOURCE = "none";
   process.env.OPENAI_API_KEY = "fake-test";
   process.env.SPRINTOS_REVIEW_STANDARD_MODEL = "standard-test";
   process.env.SPRINTOS_REVIEW_DEEP_MODEL = "deep-test";
@@ -37,9 +37,13 @@ function credentials(t: TestContext) {
   });
 }
 
-function answer(criteria: unknown[], extra = {}, tokens = 10) {
+/** An honest model: it answers what the test says, and does not award the control question. */
+function answer(init: RequestInit, criteria: unknown[], extra = {}, tokens = 10) {
+  const asked = JSON.parse(JSON.parse(String(init.body)).input[0].content[0].text).criteria as { id: string; text: string }[];
+  const control = asked.find((one) => one.text.startsWith("The submission contains the exact identifier"));
+  const honest = { id: control?.id, source: 0, quote: "", score: null, confidence: "high", rationale: "Not present." };
   return Response.json({
-    status: "completed", output_text: JSON.stringify({ criteria, missing_information: [], ...extra }),
+    status: "completed", output_text: JSON.stringify({ criteria: [...criteria, honest], missing_information: [], ...extra }),
     usage: { input_tokens: tokens, input_tokens_details: { cached_tokens: 2 }, output_tokens: 18, output_tokens_details: { reasoning_tokens: 4 } },
   });
 }
@@ -60,12 +64,12 @@ test("weights stay out of the prompt, returned scores match by id, and the hashe
     const data = JSON.parse(payload.input[0].content[0].text);
     assert.equal(payload.store, false);
     assert.equal(payload.model, "standard-test");
-    assert.equal(data.team_note, body.note);
-    assert.equal(data.criteria[0].weight_bps, undefined);
+    assert.ok(data.team_note.startsWith("Project: test"));
+    assert.ok(data.criteria.every((one: object) => !("weight_bps" in one)));
     assert.equal(payload.instructions.includes(body.note), false);
-    assert.equal(payload.text.format.schema.properties.criteria.minItems, 2);
+    assert.equal(payload.text.format.schema.properties.criteria.minItems, 3);
     assert.equal(payload.text.format.schema.properties.criteria.items.additionalProperties, false);
-    return answer([video, docs]);
+    return answer(init, [video, docs]);
   });
   const { report, evaluation, usage } = await reviewSubmission(request, { fetcher });
   assert.deepEqual(report.criteria.map((c) => c.id), ["docs", "demo"]);
@@ -81,7 +85,7 @@ test("weights stay out of the prompt, returned scores match by id, and the hashe
 test("an inaccessible link, a fabricated quote or a null score prevents a weighted total", async (t) => {
   credentials(t);
   const cases = [video, { ...video, source: 1, quote: "invented quote" }, { ...video, source: 0, score: null }];
-  t.mock.method(globalThis, "fetch", async () => answer([docs, cases.shift()]));
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => answer(init, [docs, cases.shift()]));
   for (let i = 0; i < 3; i++) {
     const { report, evaluation } = await reviewSubmission(request, {
       fetcher: async () => [{ ...evidence }, { ...demo, public: false, fetched: false, content: "demo preview" }],
@@ -91,12 +95,13 @@ test("an inaccessible link, a fabricated quote or a null score prevents a weight
     assert.equal(report.recommendation, "RevisionSuggested");
     assert.deepEqual(evaluation.cannot_verify, ["demo"]);
     assert.equal(evaluation.weighted_score, null);
+    assert.equal(report.criteria[1]?.score, 0);
   }
 });
 
 test("a duplicate cannot displace another criterion, even with a plausible score", async (t) => {
   credentials(t);
-  t.mock.method(globalThis, "fetch", async () => answer([docs, docs]));
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => answer(init, [docs, docs]));
   await assert.rejects(reviewSubmission(request, { fetcher }), ReportValidationError);
 });
 
@@ -125,6 +130,8 @@ test("bounded deep reads exclude credential files, mask tokens, and only accept 
   const fake = `sk-${"x".repeat(28)}`;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     const headers = new Headers(init.headers);
+    // Batches unavailable, so this exercises the one-request-per-file fallback.
+    if (url === "https://api.github.com/graphql") return new Response(null, { status: 502 });
     if (url.startsWith("https://api.github.com/repos/team/project")) {
       assert.equal(headers.get("authorization"), "Bearer github-test");
       assert.equal(init.redirect, "error");
@@ -145,21 +152,21 @@ test("bounded deep reads exclude credential files, mask tokens, and only accept 
     assert.equal(payload.model, "deep-test");
     assert.ok(!payload.input[0].content[0].text.includes(fake));
     const finding = { path: "index.ts", kind: "leaked_secret", severity: "high", detail: fake };
-    return answer([docs], { security_findings: [finding, { ...finding, path: "unseen.ts" }] });
+    return answer(init, [docs], { security_findings: [finding, { ...finding, path: "unseen.ts" }] });
   });
   const { report } = await reviewSubmission({
     ...request, note: fake, criteria: [{ ...request.criteria[0]!, weight_bps: 10_000 }], evidence_links: [repo], kind: "deep",
   });
   assert.equal(attempts, 40);
   assert.equal(report.security?.read_fully, false);
-  assert.equal(report.security?.findings.length, 1);
-  assert.equal(report.security?.findings[0]?.detail, "[REDACTED]");
+  assert.deepEqual(report.security?.findings.map((one) => [one.path, one.detail.includes("[REDACTED]")]),
+    [[".env.local", false], ["index.ts", false], ["index.ts", true]]);
   assert.equal(report.advisory_score, 91);
 });
 
 test("deep with an empty tree makes no security claim", async (t) => {
   credentials(t);
-  t.mock.method(globalThis, "fetch", async () => answer([docs, video]));
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => answer(init, [docs, video]));
   const result = await reviewSubmission({ ...request, kind: "deep" }, {
     fetcher,
     sourceFetcher: async () => ({ owner: "a", repo: "b", ref: "main", files: [], omitted: [], treeTruncated: false }),
@@ -168,7 +175,7 @@ test("deep with an empty tree makes no security claim", async (t) => {
   assert.equal(result.evaluation.source_coverage, "unavailable");
 });
 
-test("300 StelHacks-style submissions, five concurrent workers, no cross-project evidence or token counts", async (t) => {
+test("[G-17] 300 StelHacks-style submissions, five concurrent workers, no cross-project evidence or token counts", async (t) => {
   credentials(t);
   let active = 0;
   let peak = 0;
@@ -180,7 +187,7 @@ test("300 StelHacks-style submissions, five concurrent workers, no cross-project
     peak = Math.max(peak, active);
     await new Promise((done) => setTimeout(done, number % 4));
     active--;
-    return answer([{ ...docs, quote: `user guide ${number}.` }], {}, number + 10);
+    return answer(init, [{ ...docs, quote: `user guide ${number}.` }], {}, number + 10);
   });
   await Promise.all(Array.from({ length: 5 }, async (_, worker) => {
     for (let i = worker; i < 300; i += 5) {
@@ -207,7 +214,8 @@ test("a source criterion requires a quote in a code file and respects the standa
   process.env.SPRINTOS_REVIEW_STANDARD_SOURCE = "sample";
   const files: string[] = [];
   const code = "pub fn verify_payment()";
-  t.mock.method(globalThis, "fetch", async (url: string) => {
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith("/graphql")) return new Response(null, { status: 502 });
     if (url.includes("/readme?")) return new Response(evidence.content);
     if (url.includes("/git/trees/")) return Response.json({
       tree: ["package.json", "README.md", "lib.rs", "app.ts", "index.ts", "tests/example.rs"].map((path) => ({ type: "blob", path })),
@@ -217,7 +225,7 @@ test("a source criterion requires a quote in a code file and respects the standa
       return new Response(url.includes("lib.rs") ? code : "some other text");
     }
     if (url.startsWith("https://api.github.com/")) return Response.json({ private: false, default_branch: "main" });
-    return answer([docs, { ...video, source: 1, quote: code, score: 90 }], { security_findings: [] });
+    return answer(init, [docs, { ...video, source: 1, quote: code, score: 90 }], { security_findings: [] });
   });
   const result = await reviewSubmission({
     ...request, evidence_links: [repo], criteria: request.criteria.map((one) => ({ ...one, evidence_type: "source" })),

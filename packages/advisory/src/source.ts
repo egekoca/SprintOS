@@ -1,5 +1,5 @@
 import { sensitivePath } from "./redact.ts";
-import { fetchGitHubFile, fetchGitHubTree, parseGitHubUrl, type GitHubTreeEntry } from "./fetch.ts";
+import { fetchGitHubFile, fetchGitHubFiles, fetchGitHubTree, parseGitHubUrl, type GitHubTreeEntry } from "./fetch.ts";
 
 /**
  * Deep review's one job: read more of a repository than its README, without
@@ -24,8 +24,19 @@ import { fetchGitHubFile, fetchGitHubTree, parseGitHubUrl, type GitHubTreeEntry 
 
 const MAX_TREE_ENTRIES = 4_000;
 const MAX_FILES_READ = 40;
-const MAX_TOTAL_CHARS = 60_000;
-const MAX_CHARS_PER_FILE = 6_000;
+export const MAX_TOTAL_CHARS = 80_000;
+/** Long enough for a whole contract. A file cut before its main function reads as one that has none. */
+const MAX_CHARS_PER_FILE = 12_000;
+
+/**
+ * The fixed risk checks cost no model tokens, so they read further than the
+ * model does. Only with a token, where forty files are one request.
+ */
+const MAX_FILES_SCANNED = 200;
+const MAX_SCAN_BYTES = 2_000_000;
+const MAX_SCAN_FILE_BYTES = 150_000;
+const BATCH_FILES = 40;
+const BATCH_BYTES = 400_000;
 
 const NOISE_DIR = /(^|\/)(node_modules|\.git|dist|build|target|out|vendor|\.next|\.turbo|coverage)(\/|$)/i;
 const NOISE_FILE = /\.(lock|lockb|svg|png|jpe?g|gif|ico|webp|woff2?|ttf|eot|wasm|zip|tar|gz|pdf|map)$/i;
@@ -51,6 +62,10 @@ export interface RepositorySource {
   /** GitHub's own tree API truncated the listing — the repository has more files than were ever considered. */
   treeTruncated: boolean;
   partial?: boolean;
+  /** Every file retrieved, for the fixed risk checks. The model sees only `files`. */
+  scanned?: SourceFile[];
+  /** Every path in the listing, including the ones never opened. */
+  tree?: string[];
 }
 
 export function isNoise(path: string): boolean {
@@ -87,6 +102,45 @@ export function rankEntries(entries: readonly GitHubTreeEntry[]): GitHubTreeEntr
       if (depth !== 0) return depth;
       return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
     });
+}
+
+/** Files that act on their own when a project is opened or installed. Checked first, wherever they are. */
+const SELF_STARTING = /(?:^|\/)(?:package\.json|setup\.py|build\.rs|binding\.gyp|\.envrc|\.vscode\/tasks\.json|\.devcontainer\/devcontainer\.json|(?:pre|post)?install\.[cm]?js)$/i;
+
+/** Retrieve files for the risk checks in batches. Null when batches are unavailable. */
+async function fetchForScan(
+  owner: string, repo: string, ref: string, candidates: readonly GitHubTreeEntry[], deadline: number,
+): Promise<Map<string, string> | null> {
+  const wanted = [...new Set([...candidates.filter((entry) => SELF_STARTING.test(entry.path)), ...candidates])]
+    .filter((entry) => readable(entry.path) && (entry.size ?? 0) <= MAX_SCAN_FILE_BYTES);
+  const batches: string[][] = [];
+  let count = 0;
+  let total = 0;
+  let bytes = 0;
+  for (const entry of wanted) {
+    const size = entry.size ?? MAX_CHARS_PER_FILE;
+    if (count >= MAX_FILES_SCANNED || total + size > MAX_SCAN_BYTES) break;
+    const current = batches.at(-1);
+    if (!current || current.length >= BATCH_FILES || bytes + size > BATCH_BYTES) {
+      batches.push([entry.path]);
+      bytes = size;
+    } else {
+      current.push(entry.path);
+      bytes += size;
+    }
+    count++;
+    total += size;
+  }
+  if (batches.length === 0) return new Map();
+  const results = await Promise.all(batches.map((paths) => fetchGitHubFiles(owner, repo, ref, paths, deadline)));
+  // The first batch holds what the model reads. Without it, fall back to one request per file.
+  if (!results[0]) return null;
+  return new Map(results.flatMap((result) => [...(result ?? [])]));
+}
+
+/** Credential files are never opened, and a path that could forge a heading is not worth reading. */
+function readable(path: string): boolean {
+  return !sensitivePath(path) && path.length <= 300 && !/[\p{Cc}\p{Cf}]/u.test(path);
 }
 
 /** A small first pass should not spend its entire budget on READMEs and manifests. */
@@ -132,17 +186,20 @@ export async function fetchRepositorySource(
 
   const files: SourceFile[] = [];
   const omitted: string[] = [];
+  const batch = process.env.SPRINTOS_GITHUB_PUBLIC_TOKEN?.trim()
+    ? await fetchForScan(owner, repo, ref, candidates, deadline) : null;
   let attempted = 0;
   let partial = candidates.length < tree.entries.filter((entry) => entry.type !== "tree").length;
 
   for (const entry of candidates) {
-    if (attempted >= maxAttempts || budget <= 0 || Date.now() >= deadline ||
-        sensitivePath(entry.path) || entry.path.length > 300 || /[\p{Cc}]/u.test(entry.path)) {
+    if (attempted >= maxAttempts || budget <= 0 || (!batch && Date.now() >= deadline) || !readable(entry.path)) {
       omitted.push(entry.path);
       continue;
     }
     attempted++;
-    const content = await fetchGitHubFile(owner, repo, entry.path, ref, Math.min(sample ? 2_000 : MAX_CHARS_PER_FILE, budget));
+    const limit = Math.min(sample ? 2_000 : MAX_CHARS_PER_FILE, budget);
+    const content = batch ? shortened(batch.get(entry.path), limit)
+      : await fetchGitHubFile(owner, repo, entry.path, ref, limit);
     if (content === null) {
       omitted.push(entry.path);
       continue;
@@ -152,7 +209,16 @@ export async function fetchRepositorySource(
     budget -= content.length;
   }
 
-  return { owner, repo, ref, files, omitted, treeTruncated: tree.truncated, partial };
+  return {
+    owner, repo, ref, files, omitted, treeTruncated: tree.truncated, partial,
+    scanned: batch ? [...batch].map(([path, content]) => ({ path, content })) : files.map((file) => ({ ...file })),
+    tree: tree.entries.filter((entry) => entry.type === "blob").map((entry) => entry.path),
+  };
+}
+
+function shortened(content: string | undefined, limit: number): string | null {
+  if (content === undefined) return null;
+  return content.length > limit ? `${content.slice(0, limit)}\n…[truncated]` : content;
 }
 
 /** Render a read repository as one block of text for the prompt. */
