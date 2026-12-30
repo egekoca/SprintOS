@@ -2,20 +2,9 @@
 import { readFileSync } from "node:fs";
 import { AdvisoryReport } from "../packages/schemas/src/report.ts";
 import { verifyReportHash } from "../packages/advisory/src/generate.ts";
+import { costOf } from "./review-prices.mts";
 
-const rates = new Map([
-  ["gpt-5.4-mini", [0.75, 4.50]],
-  ["gpt-5.6", [5, 30]],
-  ["gpt-5.6-sol", [5, 30]],
-]);
-
-function price(model: string, input: number, output: number) {
-  const rate = rates.get(model);
-  if (!rate || !Number.isSafeInteger(input) || !Number.isSafeInteger(output) || input < 0 || output < 0) {
-    throw new Error("Unknown model rate or invalid usage. Update the local rates before running.");
-  }
-  return (input * rate[0] + output * rate[1]) / 1_000_000;
-}
+const price = (model: string, input: number, output: number) => costOf(model, { inputTokens: input, outputTokens: output });
 
 const [count, second, pilot] = process.argv.slice(2);
 const projects = Number(count ?? 300);
@@ -23,16 +12,17 @@ const deep = Number(second ?? Math.ceil(projects / 10));
 if (!Number.isSafeInteger(projects) || !Number.isSafeInteger(deep) || projects < 1 || deep < 0 || deep > projects) {
   throw new Error("Usage: pnpm review:pilot [submissions] [deep rechecks] [pilot.jsonl]");
 }
-const full = price("gpt-5.6", 19_794, 955);
+// Tokens per project at the 80,000 character limit. Luna measured, Sol's input assumed equal to it.
+const luna = price("gpt-5.6-luna", 27_000, 1_071);
+const sol = price("gpt-5.6-sol", 27_000, 1_337);
 const rows = [
-  ["All deep", 0, full * projects, projects * 43],
-  ["Standard + deep, both 5.6", price("gpt-5.6", 1970, 975) * projects, full * deep, 2 * projects + 43 * deep],
-  ["Mini metadata + deep", price("gpt-5.4-mini", 1970, 975) * projects, full * deep, 2 * projects + 43 * deep],
-  ["Mini sample + deep (assumption)", price("gpt-5.4-mini", 5000, 1200) * projects, full * deep, 7 * projects + 43 * deep],
+  ["Sol reads everything", 0, sol * projects, 7 * projects],
+  ["Luna reads the pool, Sol the finalists", luna * projects, sol * deep, 7 * (projects + deep)],
+  ["Same, and 20 projects near the cut read twice more", luna * (projects + 40), sol * deep, 7 * (projects + 40 + deep)],
 ] as const;
-console.log(`Planning for ${projects} projects, ${deep} rechecks. Estimated USD, one repo each, no retries or cache discounts.`);
+console.log(`Planning for ${projects} projects, ${deep} rechecks. Estimated USD, one repo each, a GitHub token set, no retries or cache discounts.`);
 console.table(rows.map(([plan, first, last, github]) => ({
-  plan, modelUSD: (first + last).toFixed(2), maxGitHubCalls: github,
+  plan, modelUSD: (first + last).toFixed(2), githubCalls: github,
 })));
 
 if (pilot) {
