@@ -20,7 +20,7 @@ test("leases isolate keys, bound concurrency and cannot free a replacement job a
   assert.equal((await acquire(3_600_001)).status, 200);
 });
 
-test("distributed quota fails closed, returns retry hints, releases only its own lease", async (t) => {
+test("[G-18] distributed quota fails closed, returns retry hints, releases only its own lease", async (t) => {
   process.env.SPRINTOS_REDIS_REST_URL = "https://redis.example";
   t.after(() => {
     delete process.env.SPRINTOS_REDIS_REST_URL;

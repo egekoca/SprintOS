@@ -53,6 +53,9 @@ returned text as untrusted. See [OWASP prompt injection prevention](https://chea
 
 ## Deep review reads source, never runs it
 
+The full list of review protocols, each tied to the test that proves it, is in
+[REVIEW-SECURITY-PROTOCOLS.md (Türkçe)](REVIEW-SECURITY-PROTOCOLS.md).
+
 Deep review and opt-in standard sampling read a submitted repository's actual file tree and
 file contents through GitHub's API — more of a hackathon or milestone's real
 code, not only its README. Everything that comes back is still exactly the
