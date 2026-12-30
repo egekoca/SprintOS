@@ -26,6 +26,8 @@ export { isPublicIp } from "./public-page.ts";
 const MAX_CHARS_PER_SOURCE = 3_500;
 const MAX_BYTES_PER_RESPONSE = 1_000_000;
 const FETCH_TIMEOUT_MS = 10_000;
+/** Forty source files, JSON escaped. Larger batches are refused rather than buffered. */
+const MAX_BYTES_PER_BATCH = 2_500_000;
 
 export interface FetchedEvidence {
   url: string;
@@ -71,9 +73,9 @@ async function get(url: string, headers: Record<string, string>): Promise<Respon
 
 export class GitHubUnavailableError extends Error {}
 
-async function readLimitedText(response: Response): Promise<string> {
+async function readLimitedText(response: Response, limit = MAX_BYTES_PER_RESPONSE): Promise<string> {
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_BYTES_PER_RESPONSE) {
+  if (Number.isFinite(declared) && declared > limit) {
     await response.body?.cancel();
     throw new Error("The evidence response is too large.");
   }
@@ -87,7 +89,7 @@ async function readLimitedText(response: Response): Promise<string> {
     const { done, value } = await reader.read();
     if (done) break;
     bytes += value.byteLength;
-    if (bytes > MAX_BYTES_PER_RESPONSE) {
+    if (bytes > limit) {
       await reader.cancel();
       throw new Error("The evidence response is too large.");
     }
@@ -291,6 +293,57 @@ export async function fetchGitHubFile(
     const text = await readLimitedText(res);
     if (looksBinary(text) || !text.trim()) return null;
     return text.length > maxChars ? `${text.slice(0, maxChars)}\n…[truncated]` : text;
+  } catch (err) {
+    if (err instanceof GitHubUnavailableError) throw err;
+    return null;
+  }
+}
+
+/**
+ * Many files in one request, as text. GitHub answers a query that names the
+ * blobs. Nothing is cloned or unpacked, and a repository that is not explicitly
+ * public yields nothing. Paths travel as variables, never inside the query.
+ *
+ * Returns null when the batch could not be read, so the caller can fall back.
+ */
+export async function fetchGitHubFiles(
+  owner: string, repo: string, ref: string, paths: readonly string[], deadline: number,
+): Promise<Map<string, string> | null> {
+  const token = process.env.SPRINTOS_GITHUB_PUBLIC_TOKEN?.trim();
+  const wait = Math.min(FETCH_TIMEOUT_MS * 2, deadline - Date.now());
+  if (!token || wait <= 0) return null;
+  const names = paths.map((_, i) => `$e${i}:String!`).join(",");
+  const blobs = paths.map((_, i) => `f${i}:object(expression:$e${i}){...on Blob{text isBinary isTruncated}}`).join(" ");
+  try {
+    const response = await fetch("https://api.github.com/graphql", {
+      method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(wait),
+      headers: { ...githubHeaders(), "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        query: `query($owner:String!,$repo:String!,${names}){repository(owner:$owner,name:$repo){isPrivate ${blobs}}}`,
+        variables: { owner, repo, ...Object.fromEntries(paths.map((path, i) => [`e${i}`, `${ref}:${path}`])) },
+      }),
+    });
+    if ([401, 403, 429].includes(response.status)) {
+      await response.body?.cancel();
+      throw new GitHubUnavailableError("GitHub API access unavailable.");
+    }
+    if (!response.ok) return null;
+    const body = JSON.parse(await readLimitedText(response, MAX_BYTES_PER_BATCH)) as {
+      data?: { repository?: Record<string, unknown> | null };
+      errors?: Array<{ type?: string }>;
+    };
+    if (body.errors?.some((error) => error.type === "RATE_LIMITED")) {
+      throw new GitHubUnavailableError("GitHub API access unavailable.");
+    }
+    const repository = body.data?.repository;
+    if (repository?.isPrivate !== false) return null;
+    const out = new Map<string, string>();
+    paths.forEach((path, i) => {
+      const blob = repository[`f${i}`] as { text?: string | null; isBinary?: boolean; isTruncated?: boolean } | null;
+      if (typeof blob?.text !== "string" || blob.isBinary || blob.isTruncated) return;
+      if (blob.text.trim() && !looksBinary(blob.text)) out.set(path, blob.text);
+    });
+    return out;
   } catch (err) {
     if (err instanceof GitHubUnavailableError) throw err;
     return null;
