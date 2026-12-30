@@ -10,11 +10,12 @@ import {
   REPORT_SCHEMA_VERSION,
   sha256Prefixed,
 } from "@sprintos/schemas";
-import { fetchAllEvidence, parseGitHubUrl, type FetchedEvidence } from "./fetch.ts";
+import { fetchAllEvidence, GitHubUnavailableError, parseGitHubUrl, type FetchedEvidence } from "./fetch.ts";
+import { redact } from "./redact.ts";
 import { buildUserPrompt, SECURITY_PROMPT, SYSTEM_PROMPT } from "./prompt.ts";
 import { type Draft, normalizeCriterionId, parseReport, validateDraft } from "./validate.ts";
 import { requestStructuredJson } from "./openai.ts";
-import { fetchRepositorySource, renderRepositorySource } from "./source.ts";
+import { fetchRepositorySource, renderRepositorySource, type RepositorySource } from "./source.ts";
 
 export const DEFAULT_MODEL = process.env.OPENAI_MODEL?.trim() || "gpt-5.6";
 
@@ -190,8 +191,9 @@ export interface GenerateOptions {
    * cited link must be one of the submitted ones, is unchanged.
    */
   deepSource?: boolean;
+  sampleSource?: boolean;
   /** Injected in tests so no network call is made for the deep source read. */
-  sourceFetcher?: (owner: string, repo: string) => Promise<string>;
+  sourceFetcher?: (owner: string, repo: string) => Promise<RepositorySource>;
 }
 
 /**
@@ -209,6 +211,49 @@ export class AdvisoryUnavailableError extends Error {
     this.name = "AdvisoryUnavailableError";
     this.cause = cause;
   }
+}
+
+/** One shared source budget per submission, including failed file requests. */
+export async function prepareEvidence(options: GenerateOptions, strict = false) {
+  const deadline = Date.now() + 45_000;
+  const fetched = options.fetcher
+    ? await options.fetcher(options.evidence)
+    : await fetchAllEvidence(options.evidence.links, strict);
+  const paths = new Set<string>();
+  const sourceFiles = new Map<FetchedEvidence, RepositorySource["files"]>();
+  let readFully = true;
+  const sample = options.sampleSource === true;
+  if (options.deepSource || sample) {
+    const repos = fetched.filter((entry) => entry.type === "repo");
+    for (const entry of repos) {
+      const target = parseGitHubUrl(entry.url);
+      if (!entry.fetched || !entry.public || target?.kind !== "repo" || Date.now() >= deadline) {
+        readFully = false;
+        continue;
+      }
+      try {
+        const source = options.sourceFetcher
+          ? await options.sourceFetcher(target.owner, target.repo)
+          : await fetchRepositorySource(target.owner, target.repo, entry.ref,
+              Math.floor((sample ? 8_000 : 60_000) / repos.length),
+              Math.floor((sample ? 4 : 40) / repos.length), deadline, sample);
+        if (!source.files.length || source.partial || source.treeTruncated || source.omitted.length) readFully = false;
+        if (source.files.length) {
+          sourceFiles.set(entry, source.files);
+          for (const file of source.files) {
+            paths.add(file.path);
+            file.content = redact(file.content);
+          }
+          entry.content += `\n\n${renderRepositorySource(source)}`;
+        }
+      } catch (err) {
+        if (strict && err instanceof GitHubUnavailableError) throw err;
+        readFully = false;
+      }
+    }
+  }
+  for (const item of fetched) item.content = redact(item.content);
+  return { fetched, paths, readFully, sourceFiles };
 }
 
 /**
@@ -231,40 +276,8 @@ export async function generateReport(options: GenerateOptions): Promise<Advisory
     );
   }
 
-  const fetched = options.fetcher
-    ? await options.fetcher(evidence)
-    : await fetchAllEvidence(evidence.links);
-
-  /* Whether a line of the submission's own code was actually opened. The
-     security notes hang off this rather than off `deepSource`: a deep review
-     of a submission with no readable repository read no code, and a report
-     saying "nothing found" there would be a clean bill of health nobody
-     earned. */
-  let sourceRead = false;
-  let sourceReadFully = true;
-
-  if (options.deepSource) {
-    for (const entry of fetched) {
-      if (entry.type !== "repo" || !entry.fetched) continue;
-      const target = parseGitHubUrl(entry.url);
-      if (target?.kind !== "repo") continue;
-      try {
-        let rendered: string;
-        if (options.sourceFetcher) {
-          rendered = await options.sourceFetcher(target.owner, target.repo);
-        } else {
-          const source = await fetchRepositorySource(target.owner, target.repo);
-          rendered = renderRepositorySource(source);
-          if (source.omitted.length > 0 || source.treeTruncated) sourceReadFully = false;
-        }
-        entry.content = `${entry.content}\n\n${rendered}`;
-        sourceRead = true;
-      } catch {
-        // A deep read failing is a narrower evidence, not a failed report —
-        // the model still has the metadata summary fetched above.
-      }
-    }
-  }
+  const { fetched, paths, readFully } = await prepareEvidence(options);
+  const sourceRead = paths.size > 0;
 
   const criteriaCount = criteria.criteria.length;
 
@@ -304,7 +317,7 @@ export async function generateReport(options: GenerateOptions): Promise<Advisory
     const match = criteria.criteria.find(
       (c) => normalizeCriterionId(c.id) === normalizeCriterionId(assessed.id),
     );
-    return match ? { ...assessed, id: match.id } : assessed;
+    return match ? { ...assessed, id: match.id, text: match.text } : assessed;
   });
 
   return assembleReport({
@@ -313,7 +326,7 @@ export async function generateReport(options: GenerateOptions): Promise<Advisory
     evidence,
     fetched,
     model,
-    ...(sourceRead ? { security: securityOf(draft, sourceReadFully) } : {}),
+    ...(sourceRead ? { security: securityOf(draft, readFully, paths) } : {}),
   });
 }
 
@@ -338,14 +351,14 @@ interface AssembleInput {
  * whole report keeps one stray note from throwing away a sound assessment of
  * the rubric, which is the part a judge is waiting on.
  */
-export function securityOf(draft: Draft, readFully: boolean): SecurityReview {
+export function securityOf(draft: Draft, readFully: boolean, paths?: ReadonlySet<string>): SecurityReview {
   const findings = (draft.security_findings ?? [])
-    .filter((finding) => finding.path.trim().length > 0)
+    .filter((finding) => finding.path.trim().length > 0 && (!paths || paths.has(finding.path.trim())))
     .map((finding) => ({
       kind: finding.kind,
       severity: finding.severity,
       path: finding.path.trim().slice(0, 300),
-      detail: finding.detail.trim().slice(0, 600),
+      detail: redact(finding.detail.trim()).slice(0, 600),
     }))
     .filter((finding) => finding.detail.length > 0);
 

@@ -1,4 +1,5 @@
-import { fetchDefaultBranch, fetchGitHubFile, fetchGitHubTree, parseGitHubUrl, type GitHubTreeEntry } from "./fetch.ts";
+import { sensitivePath } from "./redact.ts";
+import { fetchGitHubFile, fetchGitHubTree, parseGitHubUrl, type GitHubTreeEntry } from "./fetch.ts";
 
 /**
  * Deep review's one job: read more of a repository than its README, without
@@ -49,6 +50,7 @@ export interface RepositorySource {
   omitted: string[];
   /** GitHub's own tree API truncated the listing — the repository has more files than were ever considered. */
   treeTruncated: boolean;
+  partial?: boolean;
 }
 
 export function isNoise(path: string): boolean {
@@ -87,6 +89,24 @@ export function rankEntries(entries: readonly GitHubTreeEntry[]): GitHubTreeEntr
     });
 }
 
+/** A small first pass should not spend its entire budget on READMEs and manifests. */
+export function sampleOrder(ranked: readonly GitHubTreeEntry[]) {
+  const code = ranked.filter((entry) => isCodePath(entry.path));
+  const tests = (entry: GitHubTreeEntry) => tierOf(entry.path) === 1 || /[._](test|spec)\./i.test(entry.path);
+  const implementation = code.filter((entry) => !tests(entry));
+  const first = [
+    implementation[0],
+    code.find(tests),
+    ranked.find(({ path }) => /(^|\/)(package\.json|Cargo\.toml|pyproject\.toml|go\.mod)$/i.test(path)),
+    implementation[1],
+  ].filter((entry) => entry !== undefined);
+  return [...new Set([...first, ...code, ...ranked])];
+}
+
+export function isCodePath(path: string): boolean {
+  return /\.(?:[cm]?[jt]sx?|rs|sol|go|py|rb|java|kt|c|cpp|cs|swift|dart|php|vue|svelte|move|scala|exs?|sh|sql)$/i.test(path);
+}
+
 /**
  * Read as much of a repository's real source as the character budget allows,
  * at the given ref (branch or commit), in priority order.
@@ -100,31 +120,39 @@ export function rankEntries(entries: readonly GitHubTreeEntry[]): GitHubTreeEntr
 export async function fetchRepositorySource(
   owner: string,
   repo: string,
-  ref?: string,
+  ref = "HEAD",
+  budget = MAX_TOTAL_CHARS,
+  maxAttempts = MAX_FILES_READ,
+  deadline = Date.now() + 45_000,
+  sample = false,
 ): Promise<RepositorySource> {
-  const resolvedRef = ref ?? (await fetchDefaultBranch(owner, repo)) ?? "HEAD";
-  const tree = await fetchGitHubTree(owner, repo, resolvedRef);
-  const candidates = rankEntries(tree.entries);
+  const tree = await fetchGitHubTree(owner, repo, ref);
+  const ranked = rankEntries(tree.entries);
+  const candidates = sample ? sampleOrder(ranked) : ranked;
 
   const files: SourceFile[] = [];
   const omitted: string[] = [];
-  let budget = MAX_TOTAL_CHARS;
+  let attempted = 0;
+  let partial = candidates.length < tree.entries.filter((entry) => entry.type !== "tree").length;
 
   for (const entry of candidates) {
-    if (files.length >= MAX_FILES_READ || budget <= 0) {
+    if (attempted >= maxAttempts || budget <= 0 || Date.now() >= deadline ||
+        sensitivePath(entry.path) || entry.path.length > 300 || /[\p{Cc}]/u.test(entry.path)) {
       omitted.push(entry.path);
       continue;
     }
-    const content = await fetchGitHubFile(owner, repo, entry.path, resolvedRef, Math.min(MAX_CHARS_PER_FILE, budget));
+    attempted++;
+    const content = await fetchGitHubFile(owner, repo, entry.path, ref, Math.min(sample ? 2_000 : MAX_CHARS_PER_FILE, budget));
     if (content === null) {
       omitted.push(entry.path);
       continue;
     }
+    if (content.endsWith("…[truncated]")) partial = true;
     files.push({ path: entry.path, content });
     budget -= content.length;
   }
 
-  return { owner, repo, ref: resolvedRef, files, omitted, treeTruncated: tree.truncated };
+  return { owner, repo, ref, files, omitted, treeTruncated: tree.truncated, partial };
 }
 
 /** Render a read repository as one block of text for the prompt. */
@@ -138,7 +166,7 @@ export function renderRepositorySource(source: RepositorySource): string {
     parts.push("", `--- ${file.path} ---`, file.content);
   }
   if (source.omitted.length > 0) {
-    parts.push("", "Not read (budget exhausted before reaching these):", ...source.omitted.map((p) => `  ${p}`));
+    parts.push("", "Not read (first 10 paths):", ...source.omitted.slice(0, 10).map((p) => `  ${p.slice(0, 150)}`));
   }
   if (source.treeTruncated) {
     parts.push("", "(The repository's own file listing was too large for GitHub to return in full; some files were never even considered.)");

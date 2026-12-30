@@ -1,6 +1,7 @@
 import type { EvidenceLink } from "@sprintos/schemas";
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { publicPage } from "./public-page.ts";
+import { sensitivePath } from "./redact.ts";
+export { isPublicIp } from "./public-page.ts";
 
 /**
  * Retrieval of public evidence.
@@ -8,8 +9,8 @@ import { isIP } from "node:net";
  * Three hard limits, each one a line in the Statement of Work:
  *
  * - **Public only.** A private or missing resource is reported as
- *   `public: false` and never opened. There is no token that would grant
- *   access to a private repository, and no code path that would use one.
+ *   `public: false` and never opened. Use a dedicated public-only token.
+ *   Require an explicit public repository response before reading contents.
  * - **Metadata, not code.** Repositories are read through the GitHub REST API —
  *   description, languages, README, commit messages, diff *statistics*. Nothing
  *   is cloned.
@@ -34,6 +35,8 @@ export interface FetchedEvidence {
   /** Human-readable digest of the source, capped in length. */
   content: string;
   error?: string;
+  /** Repository ref from the initial public metadata read. */
+  ref?: string;
 }
 
 const USER_AGENT = "SprintOS-Advisory/0.1 (+https://github.com/egekoca/SprintOS)";
@@ -45,61 +48,33 @@ function githubHeaders(): Record<string, string> {
   };
 }
 
-export function isPublicIp(address: string): boolean {
-  if (address.includes(":")) {
-    const value = address.toLowerCase();
-    if (value === "::" || value === "::1") return false;
-    if (/^(fc|fd)/.test(value) || /^fe[89ab]/.test(value) || value.startsWith("ff")) return false;
-    const mapped = value.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/)?.[1];
-    return mapped ? isPublicIp(mapped) : true;
-  }
-
-  const parts = address.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
-  const [a, b, c] = parts as [number, number, number, number];
-  return !(
-    a === 0 || a === 10 || a === 127 || a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) ||
-    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
-    (a === 203 && b === 0 && c === 113)
-  );
-}
-
-async function assertPublicHttps(rawUrl: string): Promise<void> {
-  const url = new URL(rawUrl);
-  if (url.protocol !== "https:" || url.username || url.password) {
-    throw new Error("Evidence URLs must be credential-free HTTPS URLs.");
-  }
-  const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
-  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
-    throw new Error("Local and private network addresses are not allowed.");
-  }
-
-  const addresses = isIP(hostname)
-    ? [{ address: hostname }]
-    : await lookup(hostname, { all: true, verbatim: true });
-  if (addresses.length === 0 || addresses.some(({ address }) => !isPublicIp(address))) {
-    throw new Error("Local, reserved, and private network addresses are not allowed.");
-  }
-}
-
+/** Only this fixed API origin can receive the dedicated public-read token. */
 async function get(url: string, headers: Record<string, string>): Promise<Response> {
-  await assertPublicHttps(url);
-  return fetch(url, {
-    headers,
+  const target = new URL(url);
+  if (target.origin !== "https://api.github.com" || !target.pathname.startsWith("/repos/")) {
+    throw new Error("Unexpected GitHub endpoint.");
+  }
+  const token = process.env.SPRINTOS_GITHUB_PUBLIC_TOKEN?.trim();
+  const response = await fetch(url, {
+    headers: token ? { ...headers, Authorization: `Bearer ${token}` } : headers,
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    // Redirect targets would need a fresh DNS/IP validation. Refusing them is
-    // safer and keeps the submitted URL identical to the retrieved resource.
     redirect: "error",
+    cache: "no-store",
   });
+  if (response.status === 429 || response.status === 401 ||
+      (response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")))) {
+    await response.body?.cancel();
+    throw new GitHubUnavailableError("GitHub API access unavailable.");
+  }
+  return response;
 }
+
+export class GitHubUnavailableError extends Error {}
 
 async function readLimitedText(response: Response): Promise<string> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > MAX_BYTES_PER_RESPONSE) {
+    await response.body?.cancel();
     throw new Error("The evidence response is too large.");
   }
   if (!response.body) return "";
@@ -196,9 +171,16 @@ export function parseGitHubUrl(url: string): GitHubTarget | null {
   }
   if (u.hostname !== "github.com" && u.hostname !== "www.github.com") return null;
 
-  const parts = u.pathname.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
-  const [owner, repo, section, ref, ...rest] = parts;
-  if (!owner || !repo) return null;
+  let parts: string[];
+  try {
+    parts = u.pathname.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+  } catch {
+    return null;
+  }
+  if (parts.some((p) => /[\\/\p{Cc}]/u.test(p) || p === "." || p === "..")) return null;
+  const [owner, rawRepo, section, ref, ...rest] = parts;
+  const repo = rawRepo?.replace(/\.git$/i, "");
+  if (!owner || !repo || !/^[\w.-]+$/.test(owner) || !/^[\w.-]+$/.test(repo) || repo === "." || repo === "..") return null;
 
   if (!section) return { owner, repo, kind: "repo" };
   if (section === "commit" && ref) return { owner, repo, kind: "commit", ref };
@@ -208,7 +190,7 @@ export function parseGitHubUrl(url: string): GitHubTarget | null {
      is the repository root on a branch, which is just the repository. */
   if ((section === "blob" || section === "tree") && ref) {
     const path = rest.join("/");
-    if (!path) return { owner, repo, kind: "repo" };
+    if (!path) return { owner, repo, kind: "repo", ref };
     return { owner, repo, kind: section === "blob" ? "file" : "dir", ref, path };
   }
 
@@ -227,7 +209,7 @@ function privacyVerdict(status: number, body?: { private?: boolean }): { ok: boo
   }
   if (status === 403) return { ok: false, reason: "Access refused by GitHub (rate limit or permissions)." };
   if (!String(status).startsWith("2")) return { ok: false, reason: `GitHub returned HTTP ${status}.` };
-  if (body?.private) return { ok: false, reason: "Repository is private. Private sources are never opened." };
+  if (body?.private !== false) return { ok: false, reason: "Repository is private. Private sources are never opened." };
   return { ok: true };
 }
 
@@ -249,17 +231,12 @@ function looksBinary(text: string): boolean {
   return weird / Math.max(sample.length, 1) > 0.1;
 }
 
-/**
- * A repository's default branch, for a caller that needs to pin a ref before
- * reading anything — deep review's entry point into a repository, since a
- * hackathon submission link is almost always just the repository root with
- * no commit named.
- */
+/** For callers that only need metadata. Deep review reuses the initial metadata read. */
 export async function fetchDefaultBranch(owner: string, repo: string): Promise<string | null> {
-  const res = await get(`https://api.github.com/repos/${owner}/${repo}`, githubHeaders());
+  const res = await get(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, githubHeaders());
   if (!res.ok) return null;
-  const body = await readJson<GitHubRepo>(res);
-  return body.default_branch ?? null;
+  const body = await readJson<GitHubRepo & { private?: boolean }>(res);
+  return body.private === false ? body.default_branch ?? null : null;
 }
 
 export interface GitHubTreeEntry {
@@ -312,9 +289,10 @@ export async function fetchGitHubFile(
     );
     if (!res.ok) return null;
     const text = await readLimitedText(res);
-    if (looksBinary(text)) return null;
+    if (looksBinary(text) || !text.trim()) return null;
     return text.length > maxChars ? `${text.slice(0, maxChars)}\n…[truncated]` : text;
-  } catch {
+  } catch (err) {
+    if (err instanceof GitHubUnavailableError) throw err;
     return null;
   }
 }
@@ -340,14 +318,18 @@ async function fetchGitHub(link: EvidenceLink, target: GitHubTarget): Promise<Fe
   ];
 
   if (target.kind === "repo") {
-    const readme = await get(`${api}/readme`, { ...headers, Accept: "application/vnd.github.raw" });
+    const ref = target.ref ?? repoBody?.default_branch ?? "HEAD";
+    const readme = await get(`${api}/readme?ref=${encodeURIComponent(ref)}`, { ...headers, Accept: "application/vnd.github.raw" });
     if (readme.ok) lines.push("", "README:", clamp(await readLimitedText(readme)));
   }
 
   /* A file the builder pointed at, read as raw text through the contents API.
-     Same credential-free request and same size ceiling as every other source —
+     Same public repository check and size ceiling as every other source —
      only the endpoint is different. */
   if (target.kind === "file" && target.ref && target.path) {
+    if (sensitivePath(target.path)) {
+      return { ...base, fetched: false, public: true, content: "", error: "Credential file excluded." };
+    }
     const res = await get(
       `${api}/contents/${encodePath(target.path)}?ref=${encodeURIComponent(target.ref)}`,
       { ...headers, Accept: "application/vnd.github.raw" },
@@ -400,7 +382,7 @@ async function fetchGitHub(link: EvidenceLink, target: GitHubTarget): Promise<Fe
   }
 
   if (target.kind === "commit" && target.ref) {
-    const res = await get(`${api}/commits/${target.ref}`, headers);
+    const res = await get(`${api}/commits/${encodeURIComponent(target.ref)}`, headers);
     if (!res.ok) {
       return { ...base, fetched: false, public: true, content: lines.join("\n"), error: `Commit not readable (HTTP ${res.status}).` };
     }
@@ -417,7 +399,7 @@ async function fetchGitHub(link: EvidenceLink, target: GitHubTarget): Promise<Fe
   }
 
   if (target.kind === "pull" && target.ref) {
-    const res = await get(`${api}/pulls/${target.ref}`, headers);
+    const res = await get(`${api}/pulls/${encodeURIComponent(target.ref)}`, headers);
     if (!res.ok) {
       return { ...base, fetched: false, public: true, content: lines.join("\n"), error: `Pull request not readable (HTTP ${res.status}).` };
     }
@@ -431,7 +413,7 @@ async function fetchGitHub(link: EvidenceLink, target: GitHubTarget): Promise<Fe
     );
   }
 
-  return { ...base, fetched: true, public: true, content: clamp(lines.join("\n")) };
+  return { ...base, fetched: true, public: true, content: clamp(lines.join("\n")), ref: target.ref ?? repoBody?.default_branch };
 }
 
 /** Strip markup so the model reads prose, not a DOM. */
@@ -451,20 +433,12 @@ function htmlToText(html: string): string {
 async function fetchPage(link: EvidenceLink): Promise<FetchedEvidence> {
   const base = { url: link.url, type: link.type };
   try {
-    const res = await get(link.url, { "User-Agent": USER_AGENT, Accept: "text/html,text/plain,*/*" });
-    if (res.status === 401 || res.status === 403) {
-      return { ...base, fetched: false, public: false, content: "", error: "The page requires authentication. Private sources are never opened." };
+    const { status, contentType, body } = await publicPage(link.url, USER_AGENT, FETCH_TIMEOUT_MS, MAX_BYTES_PER_RESPONSE);
+    if (status < 200 || status >= 300 || looksBinary(body)) {
+      return { ...base, fetched: false, public: status !== 401 && status !== 403, content: "", error: `Unreadable page (HTTP ${status}).` };
     }
-    if (!res.ok) {
-      return { ...base, fetched: false, public: true, content: "", error: `HTTP ${res.status}.` };
-    }
-    const contentType = res.headers.get("content-type") ?? "";
-    if (contentType && !/^(text\/|application\/(json|xml|xhtml\+xml))/i.test(contentType)) {
-      return { ...base, fetched: false, public: true, content: "", error: `Unsupported content type: ${contentType}.` };
-    }
-    const body = await readLimitedText(res);
-    const text = contentType.includes("html") ? htmlToText(body) : body;
-    return { ...base, fetched: true, public: true, content: clamp(text) };
+    const content = clamp(/html/i.test(contentType) ? htmlToText(body) : body);
+    return { ...base, fetched: Boolean(content), public: true, content };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return {
@@ -472,7 +446,7 @@ async function fetchPage(link: EvidenceLink): Promise<FetchedEvidence> {
       fetched: false,
       public: true,
       content: "",
-      error: message.includes("abort") ? "The request timed out." : message,
+      error: message.includes("abort") ? "The request timed out." : "Could not read a public HTTPS page.",
     };
   }
 }
@@ -480,27 +454,28 @@ async function fetchPage(link: EvidenceLink): Promise<FetchedEvidence> {
 /**
  * Retrieve one evidence link.
  *
- * Never throws: a source that cannot be read becomes a report entry saying so,
+ * A source that cannot be read becomes a report entry saying so,
  * because "the module could not see this" is a finding a reviewer needs, not an
- * error that should take the whole report down.
+ * error that should take the whole report down. Strict callers retry provider throttling.
  */
-export async function fetchEvidence(link: EvidenceLink): Promise<FetchedEvidence> {
+export async function fetchEvidence(link: EvidenceLink, strict = false): Promise<FetchedEvidence> {
   const target = parseGitHubUrl(link.url);
   try {
     return target ? await fetchGitHub(link, target) : await fetchPage(link);
   } catch (err) {
+    if (strict && err instanceof GitHubUnavailableError) throw err;
     return {
       url: link.url,
       type: link.type,
       fetched: false,
       public: true,
       content: "",
-      error: err instanceof Error ? err.message : String(err),
+      error: "Could not read this public resource.",
     };
   }
 }
 
 /** Retrieve every link concurrently. Order matches the input. */
-export function fetchAllEvidence(links: readonly EvidenceLink[]): Promise<FetchedEvidence[]> {
-  return Promise.all(links.map(fetchEvidence));
+export function fetchAllEvidence(links: readonly EvidenceLink[], strict = false): Promise<FetchedEvidence[]> {
+  return Promise.all(links.map((link) => fetchEvidence(link, strict)));
 }

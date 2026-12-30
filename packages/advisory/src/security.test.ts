@@ -255,7 +255,7 @@ test("a deep review that did read source is asked for security notes and carries
   const answer = {
     ...draftOf(1),
     security_findings: [
-      { kind: "leaked_secret", severity: "high", path: "backend/.env.local", detail: "A live token is committed." },
+      { kind: "leaked_secret", severity: "high", path: "app/index.ts", detail: "A live token is committed." },
     ],
   };
 
@@ -266,7 +266,10 @@ test("a deep review that did read source is asked for security notes and carries
       evidence,
       deepSource: true,
       fetcher: async () => fetchedOf(true),
-      sourceFetcher: async () => "FILE app/index.ts\nconsole.log('hello')",
+      sourceFetcher: async () => ({
+        owner: "egekoca", repo: "SprintOS", ref: "main", omitted: [], treeTruncated: false,
+        files: [{ path: "app/index.ts", content: "example" }],
+      }),
     });
   });
 
@@ -275,7 +278,7 @@ test("a deep review that did read source is asked for security notes and carries
 
   const report = produced as unknown as AdvisoryReport;
   assert.equal(report.security?.findings[0]?.kind, "leaked_secret");
-  assert.equal(report.security?.findings[0]?.path, "backend/.env.local");
+  assert.equal(report.security?.findings[0]?.path, "app/index.ts");
 
   // And the finding changed no score: the judges' rubric decides that.
   assert.equal(report.advisory_score, 70);

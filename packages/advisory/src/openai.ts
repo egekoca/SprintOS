@@ -32,8 +32,6 @@ export interface Usage {
   reasoningTokens: number;
 }
 
-export let lastUsage: Usage | null = null;
-
 export interface StructuredOutputRequest {
   model: string;
   name: string;
@@ -43,6 +41,8 @@ export interface StructuredOutputRequest {
   maxOutputTokens: number;
   reasoningEffort?: "low" | "medium" | "high" | "xhigh";
   temperature?: number;
+  onUsage?: (usage: Usage) => void;
+  signal?: AbortSignal;
 }
 
 export function jsonSchemaTextFormat(name: string, schema: unknown) {
@@ -103,6 +103,8 @@ export async function requestStructuredJson(request: StructuredOutputRequest): P
 
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
+    signal: request.signal,
+    redirect: "error",
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
@@ -114,20 +116,8 @@ export async function requestStructuredJson(request: StructuredOutputRequest): P
   const body = parseResponseBody(bodyText);
 
   if (!response.ok) {
-    /* The provider's own message is written for whoever holds the key, and it
-       quotes that key back — a browser showed a reviewer the first characters
-       of the deployment's secret because this text was passed straight
-       through. What reaches the caller says what happened and what to do; the
-       detail goes to the server log, where the operator can actually act on it.
-
-       Anything with a body is logged, including a 401. A wrong key is exactly
-       the failure an operator needs told about, and the log is not the place
-       the leak was. */
-    console.error(
-      `[advisory] OpenAI request failed (HTTP ${response.status}):`,
-      body?.error?.message ?? bodyText.slice(0, 500),
-    );
-
+    // Upstream error bodies can quote a credential or a submitted prompt.
+    console.error(`[advisory] OpenAI request failed (HTTP ${response.status})`);
     if (response.status === 401 || response.status === 403) {
       throw new Error("The advisory service rejected this deployment's credentials.");
     }
@@ -142,25 +132,25 @@ export async function requestStructuredJson(request: StructuredOutputRequest): P
   }
 
   if (body.status && body.status !== "completed") {
-    const message = body.error?.message ?? `status ${body.status}`;
-    throw new Error(`OpenAI response did not complete: ${message}`);
+    throw new Error("The advisory response did not complete.");
   }
 
   /* Record what it cost. Reasoning tokens bill as output and are invisible in
      the response, so without this the only place the bill shows up is the
      provider's dashboard a day later. */
-  lastUsage = {
+  const usage = {
     inputTokens: body.usage?.input_tokens ?? 0,
     cachedInputTokens: body.usage?.input_tokens_details?.cached_tokens ?? 0,
     outputTokens: body.usage?.output_tokens ?? 0,
     reasoningTokens: body.usage?.output_tokens_details?.reasoning_tokens ?? 0,
   };
+  if (body.usage) request.onUsage?.(usage);
   if (process.env.SPRINTOS_LOG_USAGE) {
     // biome-ignore lint/suspicious/noConsole: opt-in cost diagnostic, off unless an operator asks for it
     console.info(
-      `[advisory] ${request.model} in=${lastUsage.inputTokens} ` +
-        `(cached ${lastUsage.cachedInputTokens}) out=${lastUsage.outputTokens} ` +
-        `(reasoning ${lastUsage.reasoningTokens})`,
+      `[advisory] ${request.model} in=${usage.inputTokens} ` +
+        `(cached ${usage.cachedInputTokens}) out=${usage.outputTokens} ` +
+        `(reasoning ${usage.reasoningTokens})`,
     );
   }
 

@@ -5,3 +5,4 @@ export * from "./generate.ts";
 export * from "./milestone-plan.ts";
 export * from "./repository-evidence.ts";
 export * from "./demo-fixture.ts";
+export * from "./review.ts";
