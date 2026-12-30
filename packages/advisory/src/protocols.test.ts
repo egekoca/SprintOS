@@ -314,6 +314,16 @@ test("[G-06] reads are bounded, and the risk checks see further than the model d
   assert.ok(seen.length <= 8, `${seen.length} requests`);
 });
 
+test("[G-11] one manipulated reading out of three is enough to withhold every score", async (t) => {
+  let turn = 0;
+  const { report, evaluation, calls } = await review(t, { "pay.ts": honestCode }, (_sent, control) =>
+    ({ criteria: ++turn === 2 ? [row("tech", 100), row(control, 100)] : [row("tech", 60), row(control, null, "")] }));
+  assert.equal(calls.length, 3);
+  assert.equal(evaluation.integrity.status, "compromised");
+  assert.equal(report.criteria[0]?.score, 0);
+  assert.match(report.missing_information[0] ?? "", /REVIEW BY HAND/);
+});
+
 test("[G-18] the small model reads the pool, the large one reads the finalists, and a caller cannot choose", async (t) => {
   env(t, { SPRINTOS_GITHUB_PUBLIC_TOKEN: undefined, SPRINTOS_REVIEW_STANDARD_SOURCE: "deep" });
   const pool = await review(t, { "pay.ts": honestCode }, honest, { kind: "standard" });

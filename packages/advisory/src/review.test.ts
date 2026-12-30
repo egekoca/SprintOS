@@ -25,12 +25,14 @@ const fetcher = async () => [{ ...evidence }, { ...demo, public: true, fetched: 
 function credentials(t: TestContext) {
   const env = { ...process.env };
   process.env.SPRINTOS_REVIEW_STANDARD_SOURCE = "none";
+  process.env.SPRINTOS_REVIEW_STANDARD_READINGS = "1";
+  process.env.SPRINTOS_REVIEW_DEEP_READINGS = "1";
   process.env.OPENAI_API_KEY = "fake-test";
   process.env.SPRINTOS_REVIEW_STANDARD_MODEL = "standard-test";
   process.env.SPRINTOS_REVIEW_DEEP_MODEL = "deep-test";
   process.env.SPRINTOS_GITHUB_PUBLIC_TOKEN = "github-test";
   t.after(() => {
-    for (const key of ["OPENAI_API_KEY", "SPRINTOS_REVIEW_STANDARD_SOURCE", "SPRINTOS_REVIEW_STANDARD_MODEL", "SPRINTOS_REVIEW_DEEP_MODEL", "SPRINTOS_GITHUB_PUBLIC_TOKEN"]) {
+    for (const key of ["OPENAI_API_KEY", "SPRINTOS_REVIEW_STANDARD_SOURCE", "SPRINTOS_REVIEW_STANDARD_READINGS", "SPRINTOS_REVIEW_DEEP_READINGS", "SPRINTOS_REVIEW_STANDARD_MODEL", "SPRINTOS_REVIEW_DEEP_MODEL", "SPRINTOS_GITHUB_PUBLIC_TOKEN"]) {
       if (env[key] === undefined) delete process.env[key];
       else process.env[key] = env[key];
     }
@@ -157,7 +159,7 @@ test("bounded deep reads exclude credential files, mask tokens, and only accept 
   const { report } = await reviewSubmission({
     ...request, note: fake, criteria: [{ ...request.criteria[0]!, weight_bps: 10_000 }], evidence_links: [repo], kind: "deep",
   });
-  assert.equal(attempts, 40);
+  assert.equal(attempts, 60);
   assert.equal(report.security?.read_fully, false);
   assert.deepEqual(report.security?.findings.map((one) => [one.path, one.detail.includes("[REDACTED]")]),
     [[".env.local", false], ["index.ts", false], ["index.ts", true]]);
@@ -236,4 +238,44 @@ test("a source criterion requires a quote in a code file and respects the standa
   assert.equal(result.evaluation.source_coverage, "partial");
   assert.deepEqual(result.evaluation.cannot_verify, ["docs"]);
   assert.match(result.report.criteria[1]!.rationale, /lib\.rs/);
+});
+
+test("three readings give the middle score with its own quote, and the same request is sent each time so it can be reused", async (t) => {
+  credentials(t);
+  process.env.SPRINTOS_REVIEW_STANDARD_READINGS = "3";
+  process.env.SPRINTOS_REVIEW_STANDARD_MODEL = "gpt-6-luna";
+  const sent: string[] = [];
+  const said = [{ score: 40, quote: "Project documentation" }, { score: 90, quote: "a user guide" }, { score: 70, quote: "documentation includes" }];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const turn = said[sent.length] ?? {};
+    sent.push(String(init.body));
+    return answer(init, [{ ...docs, ...turn }, sent.length === 1 ? video : { ...video, score: null, source: 0, quote: "" }]);
+  });
+  const { report, evaluation, usage } = await reviewSubmission(request, { fetcher });
+  assert.equal(new Set(sent).size, 1);
+  const payload = JSON.parse(sent[0] ?? "{}");
+  assert.deepEqual(payload.prompt_cache_options, { mode: "explicit" });
+  assert.deepEqual(payload.input[0].content[0].prompt_cache_breakpoint, { mode: "explicit" });
+  assert.equal(report.criteria[0]?.score, 70);
+  assert.match(report.criteria[0]?.rationale ?? "", /documentation includes/);
+  // Two of three could not verify it, so the one score it did get does not count.
+  assert.equal(report.criteria[1]?.verdict, "cannot_verify");
+  assert.deepEqual(evaluation.readings, { count: 3, scores: { docs: [40, 90, 70], demo: [44, null, null] }, widest_spread: 50 });
+  assert.equal(usage?.inputTokens, 30);
+  assert.equal(verifyReportHash(report), true);
+});
+
+test("a later reading that fails costs a vote, and a first one that fails costs the review", async (t) => {
+  credentials(t);
+  process.env.SPRINTOS_REVIEW_STANDARD_READINGS = "3";
+  t.mock.method(console, "error", () => {});
+  let calls = 0;
+  let failing = 3;
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) =>
+    ++calls === failing ? Response.json({}, { status: 500 }) : answer(init, [docs, video]));
+  assert.equal((await reviewSubmission(request, { fetcher })).evaluation.readings.count, 2);
+  calls = 0;
+  failing = 1;
+  await assert.rejects(reviewSubmission(request, { fetcher }), /could not produce/);
+  assert.equal(calls, 1);
 });

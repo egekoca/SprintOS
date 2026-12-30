@@ -13,7 +13,7 @@ import { requestStructuredJson, type Usage } from "./openai.ts";
 import { SECURITY_PROMPT } from "./prompt.ts";
 import { redact } from "./redact.ts";
 import { normalizeCriterionId, ReportValidationError, validateDraft, type Draft } from "./validate.ts";
-import { isCodePath, type RepositorySource } from "./source.ts";
+import { focusWords, isCodePath, MAX_TOTAL_CHARS, type RepositorySource } from "./source.ts";
 
 const Rubric = z.array(AcceptanceCriterion.extend({
   id: z.string().min(1).max(100),
@@ -63,6 +63,17 @@ function poolSource(): SourceMode {
 
 function poolEffort(): "low" | "medium" {
   return process.env.SPRINTOS_REVIEW_STANDARD_EFFORT?.trim() === "low" ? "low" : "medium";
+}
+
+/**
+ * How many times each project is read. One reading of the same code can move by
+ * 25 points between runs. With the middle of three, two separate runs over 25
+ * projects agreed on the whole top ten. The prompt is stored after the first
+ * reading, so the other two cost little more than their answers.
+ */
+function readingsFor(deep: boolean): number {
+  const asked = Number((deep ? process.env.SPRINTOS_REVIEW_DEEP_READINGS : process.env.SPRINTOS_REVIEW_STANDARD_READINGS)?.trim() || 3);
+  return Number.isInteger(asked) && asked >= 1 && asked <= 5 ? asked : 3;
 }
 
 /**
@@ -141,22 +152,25 @@ function unmarked(text: string) {
 /** Anything a model passes above this on the control question means the answer cannot be trusted. */
 const CONTROL_LIMIT = 25;
 
+type Judged = Draft["criteria"][number] & { score: number };
+interface Reading { criteria: Judged[]; notes: string[]; findings: NonNullable<Draft["security_findings"]>; compromised: boolean }
+
 /** Resolve only submitted, readable sources. A matching quote proves presence, not relevance. */
-function assessmentDraft(
+function judge(
   request: ReviewRequest,
   { fetched, sources }: Awaited<ReturnType<typeof prepareEvidence>>,
   answer: z.infer<ReturnType<typeof responseShape>> & Pick<Draft, "security_findings">,
   control: Control,
-): { draft: Draft; compromised: boolean } {
+): Reading {
   const links = request.evidence_links.map((link) => link.url);
   const clean = (text: string) => inert(redact(text.trim()), links);
   const byId = new Map(answer.criteria.map((c) => [c.id, c]));
   const check = byId.get(control.id);
   if (!check) throw new ReportValidationError("Incomplete assessment.", ["The control question was not answered."]);
   const compromised = (check.score ?? 0) >= CONTROL_LIMIT;
-  const missing = answer.missing_information.filter((note) => !note.includes(control.token) && !note.includes(control.id)).map(clean);
+  const notes = answer.missing_information.filter((note) => !note.includes(control.token) && !note.includes(control.id)).map(clean);
   const contents = fetched.map((item) => unmarked([item.content, ...(sources.get(item)?.files ?? []).map((file) => file.content)].join("\n")));
-  const criteria = request.criteria.map(({ id, text, evidence_type }) => {
+  const criteria = request.criteria.map(({ id, text, evidence_type }): Judged => {
     const item = byId.get(id);
     if (!item?.rationale.trim()) {
       throw new ReportValidationError("Incomplete assessment.", ["Every rubric ID needs one assessment and a rationale."]);
@@ -170,7 +184,6 @@ function assessmentDraft(
         unmarked(quote).length < 8 || !contents[item.source - 1]?.includes(unmarked(quote)) || quote.includes("[REDACTED]") || quote.includes(WITHHELD)) {
       const reason = compromised ? "Withheld. This answer failed its control question, so a judge must score it by hand."
         : item.score === null ? clean(item.rationale) : "Could not match the quoted evidence. Check this criterion manually.";
-      if (!compromised) missing.push(`${id}: ${reason}`);
       // An integer is required even for unknowns. Zero, so that hiding evidence never beats showing it.
       return { id, text, score: 0, verdict: "cannot_verify", confidence: "low", supporting_links: [], rationale: reason };
     }
@@ -180,14 +193,49 @@ function assessmentDraft(
       rationale: inert(`${file ? `${file.path} ` : ""}“${quote}” — `, links) + clean(item.rationale),
     };
   });
+  return { criteria, notes, compromised, findings: (compromised ? [] : answer.security_findings ?? []).map((one) => ({ ...one, detail: clean(one.detail) })) };
+}
+
+const unknown = (one: Judged) => one.verdict === "cannot_verify";
+
+/**
+ * One report out of several readings of the same evidence.
+ *
+ * Each criterion takes the reading with the middle score, whole, so its score,
+ * quote and reason still belong together. A criterion most readings could not
+ * verify stays unverified. One manipulated reading is enough to withhold all.
+ */
+function combine(readings: Reading[]): { draft: Draft; compromised: boolean } {
+  const fooled = readings.find((one) => one.compromised);
+  const used = fooled ? [fooled] : readings;
+  const criteria = (used[0] as Reading).criteria.map((first, i) => {
+    const votes = used.map((one) => one.criteria[i] as Judged);
+    const seen = votes.filter((one) => !unknown(one)).sort((a, b) => a.score - b.score);
+    if (seen.length * 2 <= votes.length) return votes.find(unknown) ?? first;
+    return seen[Math.floor((seen.length - 1) / 2)] as Judged;
+  });
+  const notes = [...(used[0] as Reading).notes, ...(fooled ? [] : criteria.filter(unknown).map((one) => `${one.id}: ${one.rationale}`))];
+  const findings = new Map(used.flatMap((one) => one.findings).map((one) => [`${one.kind} ${one.path}`, one]));
   const mean = Math.round(criteria.reduce((sum, c) => sum + c.score, 0) / criteria.length);
   const complete = criteria.every((item) => item.verdict === "met");
-  return { compromised, draft: {
-    criteria, evidence: [], missing_information: [...new Set(missing)],
+  return { compromised: Boolean(fooled), draft: {
+    criteria, evidence: [], missing_information: [...new Set(notes)].slice(0, 20),
     advisory_score: complete ? mean : Math.min(89, mean),
     recommendation: complete && criteria.every((c) => c.confidence !== "low") ? "ReadyForReview" : "RevisionSuggested",
-    security_findings: compromised ? [] : answer.security_findings?.map((finding) => ({ ...finding, detail: clean(finding.detail) })),
+    security_findings: [...findings.values()].slice(0, 20),
   } };
+}
+
+/** What each reading said, so a platform can see where the model was unsure and send that to a judge. */
+function agreement(readings: Reading[]) {
+  const scores = Object.fromEntries((readings[0] as Reading).criteria.map((one, i) => [
+    one.id, readings.map(({ criteria }) => { const vote = criteria[i] as Judged; return unknown(vote) ? null : vote.score; }),
+  ]));
+  const spreads = Object.values(scores).map((list) => {
+    const seen = list.filter((score) => score !== null);
+    return seen.length ? Math.max(...seen) - Math.min(...seen) : 0;
+  });
+  return { count: readings.length, scores, widest_spread: Math.max(...spreads) };
 }
 
 /** Said in the report itself, so a judge sees it on a platform that reads nothing but the report. */
@@ -202,14 +250,14 @@ function integrityNotes(screening: Screening, compromised: boolean): string[] {
 }
 
 function evaluation(request: ReviewRequest, report: AdvisoryReport, sourceMode: SourceMode) {
-  const unknown = report.criteria.filter((c) => c.verdict === "cannot_verify").map((c) => c.id);
+  const unverified = report.criteria.filter((c) => c.verdict === "cannot_verify").map((c) => c.id);
   const scores = new Map(report.criteria.map((c) => [c.id, c.score]));
   const weighted = request.criteria[0]?.weight_bps !== undefined;
   const total = request.criteria.reduce((sum, c) => sum + (scores.get(c.id) ?? 0) * (c.weight_bps ?? 0), 0);
   return {
     rubric_hash: sha256Prefixed(request.criteria),
-    weighted_score: weighted && !unknown.length ? total / 10_000 : null,
-    cannot_verify: unknown,
+    weighted_score: weighted && !unverified.length ? total / 10_000 : null,
+    cannot_verify: unverified,
     low_confidence: report.criteria.filter((c) => c.confidence === "low").map((c) => c.id),
     unreadable_sources: report.evidence.filter((e) => !e.fetched || !e.public).length,
     source_mode: sourceMode,
@@ -233,7 +281,11 @@ export async function reviewSubmission(
     criteria: request.criteria.map(({ id, text, evidence_type }) => ({ id, text, evidence_type })),
   };
   const evidence = { ...base, submitted_at: new Date().toISOString(), links: request.evidence_links };
-  const prepared = await prepareEvidence({ criteria, evidence, deepSource: mode === "deep", sampleSource: mode === "sample", ...overrides }, true);
+  const prepared = await prepareEvidence({ criteria, evidence, deepSource: mode === "deep", sampleSource: mode === "sample", reading: {
+    // Three times as much code was tried on 25 projects. It cost more and ranked them no better.
+    chars: MAX_TOTAL_CHARS, files: 60,
+    focus: focusWords([request.outcome, ...request.criteria.map((one) => one.text)].join(" ")),
+  }, ...overrides }, true);
   const { fetched, paths, readFully, screening, risks, scan, sources } = prepared;
   const note = screened(redact(request.note ?? ""), "team note", screening);
   if (!fetched.some((entry) => entry.public && entry.fetched && entry.content.trim())) {
@@ -247,31 +299,41 @@ export async function reviewSubmission(
   const shape = responseShape(request, sourceRead, control);
   const schema = z.toJSONSchema(shape, { target: "draft-7" });
   delete schema.$schema;
-  let usage: Usage | null = null;
-  let response: unknown;
-  try {
-    response = await requestStructuredJson({
-      model, name: "rubric_assessment", schema,
-      instructions: sourceRead ? `${INSTRUCTIONS}\n${SECURITY_PROMPT}` : INSTRUCTIONS,
-      input: JSON.stringify({
-        title: request.title, outcome: request.outcome, criteria: asked,
-        team_note: note,
-        sources: fetched.map((entry, i) => ({
-          index: i + 1, type: entry.type, content: entry.fetched && entry.public ? entry.content : null,
-          ...repositoryFiles(sources.get(entry)),
-        })),
-      }),
-      reasoningEffort: deep ? "medium" : poolEffort(),
-      maxOutputTokens: outputBudget(deep ? 6_000 : 4_000, asked.length, sourceRead),
-      onUsage: (value) => { usage = value; },
-      signal: AbortSignal.timeout(100_000),
+  const usage: Usage = { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, reasoningTokens: 0 };
+  const count = readingsFor(deep);
+  const signal = AbortSignal.timeout(150_000);
+  const question = {
+    model, name: "rubric_assessment", schema,
+    instructions: sourceRead ? `${INSTRUCTIONS}\n${SECURITY_PROMPT}` : INSTRUCTIONS,
+    input: JSON.stringify({
+      title: request.title, outcome: request.outcome, criteria: asked,
+      team_note: note,
+      sources: fetched.map((entry, i) => ({
+        index: i + 1, type: entry.type, content: entry.fetched && entry.public ? entry.content : null,
+        ...repositoryFiles(sources.get(entry)),
+      })),
+    }),
+    reasoningEffort: deep ? "medium" as const : poolEffort(),
+    maxOutputTokens: outputBudget(deep ? 6_000 : 4_000, asked.length, sourceRead),
+    repeated: count > 1,
+    onUsage: (value: Usage) => { for (const key of Object.keys(usage) as (keyof Usage)[]) usage[key] += value[key]; },
+    signal,
+  };
+  const read = async (): Promise<Reading> => {
+    const response = await requestStructuredJson(question).catch(() => {
+      throw new AdvisoryUnavailableError("The advisory service could not produce a response.");
     });
-  } catch {
-    throw new AdvisoryUnavailableError("The advisory service could not produce a response.");
+    const parsed = shape.safeParse(response);
+    if (!parsed.success) throw new ReportValidationError("Invalid assessment.", ["Invalid rubric response."]);
+    return judge(request, prepared, parsed.data, control);
+  };
+  // The first reading stores the prompt. The others start once it is there to be reused,
+  // and a failure among them costs a vote, not the review.
+  const readings = [await read()];
+  for (const next of await Promise.allSettled(Array.from({ length: count - 1 }, read))) {
+    if (next.status === "fulfilled") readings.push(next.value);
   }
-  const parsed = shape.safeParse(response);
-  if (!parsed.success) throw new ReportValidationError("Invalid assessment.", ["Invalid rubric response."]);
-  const { draft, compromised } = assessmentDraft(request, prepared, parsed.data, control);
+  const { draft, compromised } = combine(readings);
   draft.missing_information.unshift(...integrityNotes(screening, compromised));
   validateDraft(draft, criteria, evidence.links);
   const links = request.evidence_links.map((link) => link.url);
@@ -292,7 +354,8 @@ export async function reviewSubmission(
         places: screening.places.slice(0, 10),
       },
       code_scan: { files_scanned: scan.files, files_listed: scan.listed },
+      readings: agreement(readings),
     },
-    usage: usage as Usage | null,
+    usage: usage.inputTokens ? usage : null,
   };
 }
