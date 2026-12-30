@@ -143,6 +143,59 @@ function readable(path: string): boolean {
   return !sensitivePath(path) && path.length <= 300 && !/[\p{Cc}\p{Cf}]/u.test(path);
 }
 
+/** Settings, generated output and stock parts. They say little about what a team built, so they come last. */
+const BACKGROUND = /(?:^|\/)(?:test_snapshots|__snapshots__|fixtures?|mocks?|generated|components\/ui|public|static|assets|migrations)\/|(?:^|\/)(?:next-env|vite-env|reportWebVitals|setupTests|setupProxy)\b|\.(?:config|setup|d|min|stories|gen)\.[cm]?[jt]sx?$|(?:^|\/)\.[^/]+/i;
+const SCREEN = /\.(?:tsx|jsx|vue|svelte|html|dart)$|(?:^|\/)(?:pages|screens|views|components)\//i;
+const TEST_FILE = /[._-](?:test|spec)s?\.|(?:^|\/)(?:test|tests|test_[^/]*|[^/]*_test)\.[a-z]+$/i;
+const ON_CHAIN = /(?:^|\/)(?:contracts?|programs?)\/.*\.(?:rs|sol|move|cairo)$|\.sol$/i;
+
+/** Words worth looking for in code whatever the rubric says: the places where an app does something. */
+const ACTION_WORDS = ["submit", "error", "loading", "success", "transaction", "sign", "invoke", "fetch", "transfer"];
+const COMMON_WORDS = new Set("about against also app are been code does flow from have into main make makes more must only over product project really shows that their them there they this uses using what when which with work working".split(" "));
+
+export function focusWords(text: string): string[] {
+  const own = (text.toLowerCase().match(/\p{L}{4,}/gu) ?? []).filter((word) => !COMMON_WORDS.has(word));
+  return [...new Set([...own, ...ACTION_WORDS])].slice(0, 80);
+}
+
+/**
+ * The order the Review API reads in.
+ *
+ * A budget spent on settings files is a budget not spent on the screen where a
+ * user pays. Contracts and services, screens, and tests take turns, so none of
+ * them can crowd out the others. Within each, files that mention what the
+ * rubric asks about come first. Before the contents are known, names decide.
+ */
+export function readingOrder(
+  entries: readonly GitHubTreeEntry[], focus: readonly string[], contents?: ReadonlyMap<string, string>,
+): GitHubTreeEntry[] {
+  const worth = (entry: GitHubTreeEntry) => {
+    const text = `${entry.path}\n${contents?.get(entry.path) ?? ""}`.toLowerCase();
+    return (ON_CHAIN.test(entry.path) ? 30 : 0) + 2 * focus.filter((word) => text.includes(word)).length +
+      Math.log2(Math.min(entry.size ?? 1_000, MAX_CHARS_PER_FILE) + 1) - depthOf(entry.path) / 2;
+  };
+  const root = (name: string) => entries.find((entry) => entry.path.toLowerCase() === name);
+  const first = [root("readme.md"), root("package.json")].filter((entry) => entry !== undefined);
+  const groups: Record<"core" | "screen" | "test" | "rest", { entry: GitHubTreeEntry; value: number }[]> = { core: [], screen: [], test: [], rest: [] };
+  for (const entry of entries) {
+    if (first.includes(entry)) continue;
+    const { path } = entry;
+    const group = BACKGROUND.test(path) || !(isCodePath(path) || SCREEN.test(path)) ? "rest"
+      : tierOf(path) === 1 || TEST_FILE.test(path) ? "test" : SCREEN.test(path) ? "screen" : "core";
+    groups[group].push({ entry, value: worth(entry) });
+  }
+  // Sorting is stable, so equal files keep the order they came in.
+  for (const group of Object.values(groups)) group.sort((a, b) => b.value - a.value);
+  const order = [...first];
+  while (groups.core.length || groups.screen.length || groups.test.length) {
+    for (const turn of ["core", "screen", "core", "screen", "test"] as const) {
+      const next = groups[turn].shift();
+      if (next) order.push(next.entry);
+    }
+  }
+  return [...order, ...groups.rest.map((one) => one.entry)];
+}
+
 /** A small first pass should not spend its entire budget on READMEs and manifests. */
 export function sampleOrder(ranked: readonly GitHubTreeEntry[]) {
   const code = ranked.filter((entry) => isCodePath(entry.path));
@@ -179,15 +232,17 @@ export async function fetchRepositorySource(
   maxAttempts = MAX_FILES_READ,
   deadline = Date.now() + 45_000,
   sample = false,
+  focus?: readonly string[],
 ): Promise<RepositorySource> {
   const tree = await fetchGitHubTree(owner, repo, ref);
   const ranked = rankEntries(tree.entries);
-  const candidates = sample ? sampleOrder(ranked) : ranked;
+  let candidates = sample ? sampleOrder(ranked) : focus ? readingOrder(ranked, focus) : ranked;
 
   const files: SourceFile[] = [];
   const omitted: string[] = [];
   const batch = process.env.SPRINTOS_GITHUB_PUBLIC_TOKEN?.trim()
     ? await fetchForScan(owner, repo, ref, candidates, deadline) : null;
+  if (batch && focus && !sample) candidates = readingOrder(ranked, focus, batch);
   let attempted = 0;
   let partial = candidates.length < tree.entries.filter((entry) => entry.type !== "tree").length;
 

@@ -194,6 +194,8 @@ export interface GenerateOptions {
    */
   deepSource?: boolean;
   sampleSource?: boolean;
+  /** How much code to read, and the words that decide what is read first. Set by the Review API. */
+  reading?: { chars: number; files: number; focus: readonly string[] };
   /** Injected in tests so no network call is made for the deep source read. */
   sourceFetcher?: (owner: string, repo: string) => Promise<RepositorySource>;
 }
@@ -258,8 +260,8 @@ export async function prepareEvidence(options: GenerateOptions, strict = false) 
         const source = options.sourceFetcher
           ? await options.sourceFetcher(target.owner, target.repo)
           : await fetchRepositorySource(target.owner, target.repo, entry.ref,
-              Math.floor((sample ? 8_000 : MAX_TOTAL_CHARS) / repos.length),
-              Math.floor((sample ? 4 : 40) / repos.length), deadline, sample);
+              Math.floor((sample ? 8_000 : options.reading?.chars ?? MAX_TOTAL_CHARS) / repos.length),
+              Math.floor((sample ? 4 : options.reading?.files ?? 40) / repos.length), deadline, sample, options.reading?.focus);
         if (!source.files.length || source.partial || source.treeTruncated || source.omitted.length) readFully = false;
         // Before redaction, so a committed key is still recognised. No value is copied into a finding.
         const scanned = source.scanned ?? source.files;
